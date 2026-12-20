@@ -132,6 +132,10 @@ pub fn initialize(
 #[allow(deprecated)]
 pub fn add_admin(env: &Env, caller: Address, admin: Address) -> Result<(), Error> {
     util::auth_admin(env, &caller)?;
+    // #788 — the contract cannot sign as an admin, so it can never act once added.
+    if admin == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     let mut admins = storage::get_admins(env)?;
     if admins.contains(&admin) {
         return Err(Error::AlreadyAdmin);
@@ -172,6 +176,10 @@ pub fn remove_admin(env: &Env, caller: Address, admin: Address) -> Result<(), Er
 #[allow(deprecated)]
 pub fn set_pauser(env: &Env, caller: Address, pauser: Address) -> Result<(), Error> {
     util::auth_admin(env, &caller)?;
+    // #788 — the contract cannot sign as the pauser, so the role would be unusable.
+    if pauser == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     if storage::get_pauser(env).as_ref() == Some(&pauser) {
         return Err(Error::AlreadyPauser);
     }
@@ -405,6 +413,10 @@ pub fn is_repayment_allowed_while_paused() -> bool {
 pub fn propose_admin_transfer(env: &Env, caller: Address, new_admin: Address) -> Result<(), Error> {
     util::require_initialized(env)?;
     util::auth_admin(env, &caller)?;
+    // #788 — the contract cannot accept the transfer, which would lock admin control.
+    if new_admin == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     if util::is_admin(env, &new_admin) {
         return Err(Error::AlreadyAdmin);
     }
