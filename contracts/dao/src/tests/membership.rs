@@ -594,6 +594,36 @@ fn member_overview_matches_the_individual_views() {
     assert_eq!(s.client.try_is_eligible_for_loan(&member), Ok(Ok(())));
 }
 
+// Issue #628: a member's `delegate` field is set once by `delegate_vote` and
+// is never revisited after that — `exit_dao` only cleans up the exiting
+// member's own entry in their *delegatee's* reverse index (so the delegatee
+// stops listing them as a delegator); it does not walk every member who had
+// delegated *to* them and clear those pointers. So `get_member_overview` for
+// a member who delegated to someone who has since exited keeps reporting
+// that stale, no-longer-a-member delegatee rather than `None`.
+#[test]
+fn member_overview_delegate_field_after_delegatee_exits() {
+    let s = setup(2);
+    let member = s.members.get(0).unwrap();
+    let delegatee = s.members.get(1).unwrap();
+
+    s.client.delegate_vote(&member, &delegatee);
+    assert_eq!(
+        s.client.get_member_overview(&member).delegate,
+        Some(delegatee.clone())
+    );
+
+    s.client.exit_dao(&delegatee);
+    assert!(!s.client.is_member(&delegatee));
+
+    // Documents current behavior: the delegate field still names the address
+    // that delegated-to member once was, even though it is no longer an
+    // active member and `get_member(&delegatee)` is now `None`.
+    let overview = s.client.get_member_overview(&member);
+    assert_eq!(overview.delegate, Some(delegatee.clone()));
+    assert!(s.client.get_member(&delegatee).is_none());
+}
+
 #[test]
 fn list_members_pages_in_join_order() {
     let s = setup(3);
