@@ -115,9 +115,20 @@ contracts/dao/
     util.rs        # token client, auth guards, vote math
     tests/         # test suite, one module per contract module (`cargo test`)
   scripts/
-    deploy-testnet.sh   # builds, deploys AND initializes; --dry-run, guarded against non-testnet
-    export-state.sh     # dumps a deployed DAO's live state to JSON via read-only views
-    keeper.sh           # permissionless keeper: marks overdue loans defaulted, expires stale proposals
+    bench-cost.sh                  # entrypoint cost benchmark: checks for O(n) regressions across DAO sizes
+    build-reproducible.sh          # Docker-based reproducible wasm build (run twice and compared)
+    check-readme-abi.sh            # checks every public entrypoint is documented in the README ABI section
+    check_error_codes.py           # enforces append-only error codes against a base ref
+    deploy-testnet.sh              # builds, deploys AND initializes; --dry-run, guarded against non-testnet
+    export-state.sh                # dumps a deployed DAO's live state to JSON via read-only views
+    generate-abi.sh                # regenerates contract/ ABI artifacts; --check for CI drift detection
+    generate-bindings.sh           # regenerates the TypeScript client in bindings/ts; --check for CI
+    keeper.sh                      # permissionless keeper: marks overdue loans defaulted, expires stale proposals
+    lib/common.sh                  # shared CLI helpers for keeper.sh, export-state.sh and deploy-testnet.sh
+    test-deploy-testnet.sh         # test: deploy-testnet.sh refuses unrecognized network names
+    test-export-state.sh           # smoke test: export-state.sh output contains the keys docs/MIGRATION.md requires
+    test-export-expired-member.sh  # test fixture: export-state.sh expired-member warning path
+    test_check_error_codes.py      # tests for check_error_codes.py
 ```
 
 ## Public interface (ABI)
@@ -379,6 +390,8 @@ Numeric codes are stable and part of the ABI — new variants get appended rathe
 | 103 | `ExtensionWindowClosed` |
 | 104 | `InvalidExtension` |
 | 105 | `ExtensionNotFound` |
+| 106 | `RepaymentExceedsPrincipal` |
+| 107 | `StakeLockedByVote` |
 
 ## Build & test
 
@@ -407,7 +420,7 @@ cargo build --target wasm32v1-none --release
 stellar contract build --optimize
 ```
 
-CI (`.github/workflows/ci.yml`) first runs a fast `check` job (`cargo check --locked --all-targets`) that the other build jobs depend on, then runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, and the wasm build in one job on every push and PR. A separate `audit` job runs `cargo audit` on the same triggers — it's split out so a newly published advisory (which can land against a pin we already know about and can't move, like the one below) surfaces visibly without blocking merges on unrelated PRs.
+CI (`.github/workflows/ci.yml`) first runs a fast `check` job (`cargo check --locked --all-targets`) that the other build jobs depend on, then runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, and the wasm build in one job on every push and PR. That job also runs a coverage gate, `cargo llvm-cov --locked --all-targets --html --fail-under-lines 95`, which fails the job if line coverage drops below 95%. A separate `audit` job runs `cargo audit` on the same triggers — it's split out so a newly published advisory (which can land against a pin we already know about and can't move, like the one below) surfaces visibly without blocking merges on unrelated PRs.
 
 > **Note on dependencies:** `Cargo.lock` pins `ed25519-dalek` to `2.2.0`. A newer
 > transitive release (`3.0.0`) is incompatible with the pinned `rand_core` used by
