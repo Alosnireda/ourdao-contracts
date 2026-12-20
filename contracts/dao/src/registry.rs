@@ -130,7 +130,8 @@ pub fn transfer_name(env: &Env, from: Address, to: Address) -> Result<(), Error>
         .persistent()
         .remove(&DataKey::NameOf(from.clone()));
     storage::set_name(env, &name, &to);
-    env.events().publish((crate::events::NAME_REL,), (name.clone(), from));
+    env.events()
+        .publish((crate::events::NAME_REL,), (name.clone(), from));
     env.events().publish((crate::events::NAME_REG,), (name, to));
     Ok(())
 }

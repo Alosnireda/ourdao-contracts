@@ -128,6 +128,29 @@ fn name_leading_trailing_separator_rejected() {
     assert_eq!(res, Err(Ok(Error::InvalidName)));
 }
 
+// ==================== issue #742: exact boundary acceptance ====================
+#[test]
+fn name_at_min_length_accepted() {
+    let s = setup(1);
+    let owner = s.members.get(0).unwrap();
+    // NAME_MIN_LEN == 3; "abc" is exactly that length.
+    let name = String::from_str(&s.env, "abc");
+    s.client.register_name(&owner, &name);
+    assert_eq!(s.client.resolve_name(&name), Some(owner.clone()));
+    assert_eq!(s.client.name_of(&owner), Some(name));
+}
+
+#[test]
+fn name_at_max_length_accepted() {
+    let s = setup(1);
+    let owner = s.members.get(0).unwrap();
+    // NAME_MAX_LEN == 32; exactly 32 lowercase alphanumeric characters.
+    let name = String::from_str(&s.env, "abcdefghijklmnopqrstuvwxyz123456");
+    s.client.register_name(&owner, &name);
+    assert_eq!(s.client.resolve_name(&name), Some(owner.clone()));
+    assert_eq!(s.client.name_of(&owner), Some(name));
+}
+
 // ==================== issue #301: name release on exit ====================
 #[test]
 fn name_freed_after_member_exits_dao() {

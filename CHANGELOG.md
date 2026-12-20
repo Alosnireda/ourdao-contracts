@@ -12,8 +12,13 @@ This file records **what has changed**. For **what is deployed** (tagged release
 ### Added
 - `Error::SeedLoanMemberMismatch` (101), returned by `seed_loans` (#455).
 - Property test `total_staked_equals_sum_of_member_stakes` covering invariant L4 across random multi-member `stake` / `unstake` sequences; `docs/INVARIANTS.md` L4 is now ✅ (#454).
+- Storage accessors `get_stake_time` and `set_stake_time` following the extend-on-write TTL discipline (#608).
+- Storage accessors and reverse-delegation index (`Delegators` key, `get_delegators`, `add_delegator`, `remove_delegator`) maintained on delegation changes to replace full member scans in `voting_weight` (#460).
 
 ### Fixed
+- `StakeTime` storage entries now extend their TTL to the full 90-day persistent window on write, matching the discipline followed by all other per-entity keys. Previously, `unstake` reads of a silently-expired `StakeTime` entry would skip the cooldown check (#608).
+- `voting_weight` now scans only delegators-to-this-member instead of all members, reducing entry reads from `members + 11` to `delegators + 1` per vote and removing the O(n) membership ceiling constraint on voting weight computation (#460).
+- `unstake` consolidates its two separate O(n) scans of loan proposals into a single loop, checking for open borrower proposals, open votes, and loan extensions in one pass instead of two (#461).
 - `cancel_treasury_proposal` checks the cancellation window snapshotted at creation (`editing_period_end`) instead of reading `editing_period` from the live policy, so a policy update can no longer shorten or lengthen an in-flight treasury proposal's window (#452).
 - `stake` now rejects (`HasActiveLoan`, as `unstake` does for its vote lock) while the staker, or the delegatee it backs, holds an unrevealed commitment on a pending private treasury proposal. Weight is read live at reveal, so a voter could previously commit, watch other reveals move the public tally, then stake up before revealing (#453).
 - `seed_loans` rejects the whole batch with `SeedLoanMemberMismatch` when an `Active` loan's borrower has not been seeded or was seeded with `has_active_loan == false`, so invariant L2 can no longer be broken by out-of-sync migration batches; `docs/MIGRATION.md` documents the members-before-loans ordering and the reverse-direction checks that remain off-chain (#455).

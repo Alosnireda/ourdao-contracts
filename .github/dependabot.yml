@@ -24,3 +24,15 @@ updates:
         exclude-patterns:
           - "soroban-sdk"
     open-pull-requests-limit: 10
+
+  # npm — TypeScript bindings in bindings/ts. Same weekly, grouped schedule as the
+  # other ecosystems. The bindings have no real dependencies yet, so this entry
+  # simply tracks them from day one.
+  - package-ecosystem: "npm"
+    directory: "/bindings/ts"
+    schedule:
+      interval: "weekly"
+    groups:
+      npm-dependencies:
+        patterns:
+          - "*"

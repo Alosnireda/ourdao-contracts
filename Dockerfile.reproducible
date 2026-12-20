@@ -1,6 +1,9 @@
-FROM stellar/stellar-cli:28.0.0 AS stellar-cli
+# Base images are pinned by tag *and* multi-arch index digest (#718): tags are
+# mutable, digests are not. When bumping a version, update both, e.g. with
+# `docker buildx imagetools inspect <image>:<tag>` (the top-level `Digest:`).
+FROM stellar/stellar-cli:28.0.0@sha256:bc1073aecfc5dd0974b76331162c7fff09b7793cd8aaa79b3a1d918363937f05 AS stellar-cli
 # Keep in sync with `channel` in rust-toolchain.toml (#240).
-FROM rust:1.100.0-trixie
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

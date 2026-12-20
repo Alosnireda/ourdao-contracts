@@ -101,6 +101,11 @@ pub fn attach_document(
     Ok(())
 }
 
+/// Returns the stored document hash for `(kind, proposal_id)` without checking
+/// whether the proposal record exists. `None` means no document hash is stored
+/// for that pair; callers that need proposal existence must use the relevant
+/// proposal view separately. This also preserves sparse document records
+/// imported by `seed_docs` during migration.
 pub fn get_document(
     env: &Env,
     kind: ProposalKind,

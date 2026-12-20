@@ -209,3 +209,57 @@ fn admin_guide_lists_the_pauser_errors_that_error_rs_defines() {
         assert!(guide.contains(&std::format!("| {code} | `{name}` |")));
     }
 }
+
+// ==================== issue #736: dead total_active_contributions ====================
+#[test]
+fn dead_total_active_contributions_helper_stays_deleted() {
+    let membership = read("contracts/dao/src/membership.rs");
+    assert!(!membership.contains("fn total_active_contributions"));
+}
+
+// ==================== issue #729: dependabot tracks the TS bindings ====================
+#[test]
+fn dependabot_tracks_the_typescript_bindings_package() {
+    let config = read(".github/dependabot.yml");
+    let npm_entry = config
+        .split("- package-ecosystem:")
+        .find(|entry| entry.trim_start().starts_with("\"npm\""))
+        .expect("dependabot.yml must have an npm ecosystem entry");
+
+    assert!(npm_entry.contains("directory: \"/bindings/ts\""));
+    assert!(npm_entry.contains("interval: \"weekly\""));
+    assert!(exists("bindings/ts/package.json"));
+}
+
+// ==================== issue #727: least-privilege integration workflow ====================
+/// The body of one job under `jobs:`, up to the next job or top-level key.
+fn workflow_job(workflow: &str, job: &str) -> String {
+    let header = std::format!("  {job}:");
+    let mut out = String::new();
+    let mut in_job = false;
+    for line in workflow.lines() {
+        if line == header {
+            in_job = true;
+            continue;
+        }
+        if !in_job {
+            continue;
+        }
+        if !line.is_empty() && !line.starts_with("   ") {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn integration_test_job_declares_least_privilege_permissions() {
+    let workflow = read(".github/workflows/integration.yml");
+    let job = workflow_job(&workflow, "test");
+
+    assert!(!job.is_empty(), "integration.yml must define a `test` job");
+    assert!(job.contains("    permissions:\n      contents: read\n"));
+    assert!(!job.contains(": write"));
+}

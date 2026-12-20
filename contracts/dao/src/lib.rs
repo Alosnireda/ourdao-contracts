@@ -508,7 +508,9 @@ impl OurDao {
         docs::attach_document(&env, caller, kind, proposal_id, content_hash)
     }
 
-    /// Returns the content hash attached to a proposal, or `None` if absent.
+    /// Returns the stored content hash for `(kind, proposal_id)`, or `None` if
+    /// no hash is stored. Does not check whether the proposal exists; use the
+    /// relevant proposal view separately when that distinction is needed.
     /// Read-only.
     pub fn get_document(
         env: Env,
@@ -835,6 +837,21 @@ impl OurDao {
         loans::calculate_loan_terms(&env, amount)
     }
 
+    /// Quotes the terms a loan of `amount` in `asset` would carry right now,
+    /// priced against the treasury held in `asset`: exactly the terms
+    /// `request_loan_in_asset` would record for the same call (#717). With
+    /// the base token it matches `calculate_loan_terms`. Returns
+    /// `TokenNotWhitelisted` for an asset that is not whitelisted. The same
+    /// `amount <= max_loan` caveat as `calculate_loan_terms` applies.
+    pub fn calculate_loan_terms_in_asset(
+        env: Env,
+        amount: i128,
+        asset: Address,
+    ) -> Result<LoanTerms, Error> {
+        util::require_initialized(&env)?;
+        loans::calculate_loan_terms_in_asset(&env, amount, &asset)
+    }
+
     /// Calculates `member`'s contribution-proportional share of the base
     /// treasury. Returns zero for no active record and `ArithmeticOverflow`
     /// if the proportional calculation cannot be represented.
@@ -905,6 +922,8 @@ impl OurDao {
 
     /// Seeds historical stake records. Admin-only before `lock_seeding`;
     /// returns `SeedingLocked` after migration closes and emits no event.
+    /// Returns `InvalidAmount`, writing nothing, if any entry's amount is
+    /// negative (#720).
     pub fn seed_stakes(
         env: Env,
         caller: Address,
@@ -913,8 +932,10 @@ impl OurDao {
         migration::seed_stakes(&env, caller, stakes)
     }
 
-    /// Seeds historical pending-yield accumulators. Admin-only before
-    /// `lock_seeding`; returns `SeedingLocked` after migration closes.
+    /// Seeds historical pending base-token yield. Admin-only before
+    /// `lock_seeding`; returns `SeedingLocked` after migration closes. Each
+    /// member's pending yield equals the seeded amount right after the call,
+    /// even if interest was already distributed on this contract (#722).
     pub fn seed_pending_yield(
         env: Env,
         caller: Address,

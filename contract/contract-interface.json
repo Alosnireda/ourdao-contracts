@@ -618,7 +618,7 @@
   },
   {
     "function_v0": {
-      "doc": "Seeds historical stake records. Admin-only before `lock_seeding`;\\nreturns `SeedingLocked` after migration closes and emits no event.",
+      "doc": "Seeds historical stake records. Admin-only before `lock_seeding`;\\nreturns `SeedingLocked` after migration closes and emits no event.\\nReturns `InvalidAmount`, writing nothing, if any entry's amount is\\nnegative (#720).",
       "name": "seed_stakes",
       "inputs": [
         {
@@ -1380,7 +1380,7 @@
   },
   {
     "function_v0": {
-      "doc": "Seeds historical pending-yield accumulators. Admin-only before\\n`lock_seeding`; returns `SeedingLocked` after migration closes.",
+      "doc": "Seeds historical pending base-token yield. Admin-only before\\n`lock_seeding`; returns `SeedingLocked` after migration closes. Each\\nmember's pending yield equals the seeded amount right after the call,\\neven if interest was already distributed on this contract (#722).",
       "name": "seed_pending_yield",
       "inputs": [
         {
@@ -2527,6 +2527,36 @@
   },
   {
     "function_v0": {
+      "doc": "Quotes the terms a loan of `amount` in `asset` would carry right now,\\npriced against the treasury held in `asset`: exactly the terms\\n`request_loan_in_asset` would record for the same call (#717). With\\nthe base token it matches `calculate_loan_terms`. Returns\\n`TokenNotWhitelisted` for an asset that is not whitelisted. The same\\n`amount <= max_loan` caveat as `calculate_loan_terms` applies.",
+      "name": "calculate_loan_terms_in_asset",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "amount",
+          "type": "i128"
+        },
+        {
+          "doc": "",
+          "name": "asset",
+          "type": "address"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "LoanTerms"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Returns the treasury balance held in a specific whitelisted asset.",
       "name": "get_treasury_balance_in_asset",
       "inputs": [
@@ -2911,6 +2941,11 @@
           "doc": "There is no extension request for this loan (ADR-0004).",
           "name": "ExtensionNotFound",
           "value": 105
+        },
+        {
+          "doc": "Repayment amount exceeds the loan's outstanding principal (#773).",
+          "name": "RepaymentExceedsPrincipal",
+          "value": 106
         }
       ]
     }
@@ -3159,7 +3194,7 @@
           "type": "u64"
         },
         {
-          "doc": "",
+          "doc": "Maximum allowed loan interest rate in **basis points** (`BASIS_POINTS = 10_000`, e.g. `500` == 5%) (#775).",
           "name": "max_interest_rate",
           "type": "u32"
         },
@@ -3179,7 +3214,7 @@
           "type": "i128"
         },
         {
-          "doc": "",
+          "doc": "Minimum allowed loan interest rate in **basis points** (`BASIS_POINTS = 10_000`, e.g. `500` == 5%) (#775).",
           "name": "min_interest_rate",
           "type": "u32"
         },
@@ -3304,7 +3339,7 @@
           "type": "u32"
         },
         {
-          "doc": "",
+          "doc": "Proposed loan interest rate in **basis points** (`BASIS_POINTS = 10_000`, e.g. `500` == 5%) (#775).",
           "name": "interest_rate",
           "type": "u32"
         },

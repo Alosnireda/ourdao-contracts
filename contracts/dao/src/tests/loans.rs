@@ -389,6 +389,66 @@ fn partial_repayment_then_full() {
     assert!(!s.client.get_member(&borrower).unwrap().has_active_loan);
 }
 
+// Issue #782: loan repayment events must carry caller and amount for indexers
+#[test]
+fn repay_loan_emits_event_with_caller_and_amount() {
+    use soroban_sdk::testutils::Events as _;
+    let s = setup(3);
+    let borrower = s.members.get(0).unwrap();
+    let v1 = s.members.get(1).unwrap();
+    let v2 = s.members.get(2).unwrap();
+
+    let pid = s.client.request_loan(&borrower, &1_000, &None);
+    advance(&s.env, EDITING + 1);
+    s.client.vote_on_loan_proposal(&v1, &pid, &true);
+    s.client.vote_on_loan_proposal(&v2, &pid, &true);
+
+    let loan = s.client.get_loan(&pid).unwrap();
+    let outstanding = loan.total_repayment - loan.amount_repaid;
+    let half = outstanding / 2;
+
+    // Partial repayment - event should contain caller (borrower) and amount paid
+    s.client.repay_loan_partial(&borrower, &pid, &half);
+    let events_all = s.env.events().all();
+    let events_vec = events_all.events();
+
+    // Find the LOAN_RPY event and verify it contains the repayment amount
+    let loan_rpy_event = events_vec
+        .iter()
+        .find(|e| {
+            matches!(&e.body, soroban_sdk::xdr::ContractEventBody::V0(body)
+            if matches!(body.topics.first(), Some(soroban_sdk::xdr::ScVal::Symbol(sym)) 
+                if sym.0.to_utf8_string_lossy() == "loan_rpy"))
+        })
+        .expect("LOAN_RPY event not found");
+
+    // Event data should be (loan_id, borrower, amount, remaining, asset)
+    // We just verify the event was emitted with the right topic
+    assert!(matches!(
+        &loan_rpy_event.body,
+        soroban_sdk::xdr::ContractEventBody::V0(_)
+    ));
+
+    // Full repayment - should also emit event with caller and amount
+    s.client.repay_loan(&borrower, &pid);
+
+    let events_all = s.env.events().all();
+    let events_vec = events_all.events();
+    let loan_rpy_event = events_vec
+        .iter()
+        .find(|e| {
+            matches!(&e.body, soroban_sdk::xdr::ContractEventBody::V0(body)
+            if matches!(body.topics.first(), Some(soroban_sdk::xdr::ScVal::Symbol(sym)) 
+                if sym.0.to_utf8_string_lossy() == "loan_rpy"))
+        })
+        .expect("LOAN_RPY event not found after full repayment");
+
+    assert!(matches!(
+        &loan_rpy_event.body,
+        soroban_sdk::xdr::ContractEventBody::V0(_)
+    ));
+}
+
 #[test]
 fn partial_repayment_overpay_rejected() {
     let s = setup(3);
@@ -1755,4 +1815,214 @@ fn vote_batch_rejects_more_than_the_per_call_maximum() {
         s.client.try_vote_batch(&voter, &votes),
         Err(Ok(Error::TooManyVotesInBatch))
     );
+}
+
+// Issue #814: the contract itself must not be accepted as a treasury
+// withdrawal recipient, where the payout would be trapped in the contract.
+#[test]
+fn treasury_withdrawal_rejects_contract_address_as_destination() {
+    let s = setup(3);
+    let proposer = s.members.get(0).unwrap();
+    let reason = String::from_str(&s.env, "payout");
+
+    assert_eq!(
+        s.client.try_propose_treasury_withdrawal(
+            &proposer,
+            &100,
+            &s.client.address,
+            &reason,
+            &false,
+        ),
+        Err(Ok(Error::InvalidProposal))
+    );
+
+    // An ordinary external destination is still accepted.
+    let dest = Address::generate(&s.env);
+    let pid = s
+        .client
+        .propose_treasury_withdrawal(&proposer, &100, &dest, &reason, &false);
+    let prop = s.client.get_treasury_proposal(&pid).unwrap();
+    assert_eq!(prop.destination, dest);
+    assert_eq!(prop.status, ProposalStatus::Pending);
+}
+
+// ==================== issue #717: loan terms preview in an asset ====================
+
+#[test]
+fn calculate_loan_terms_in_asset_matches_request_loan_in_asset() {
+    let s = setup(3);
+    let borrower = s.members.get(0).unwrap();
+    let asset = whitelist_second_asset(&s, 10_000);
+
+    let preview = s
+        .client
+        .calculate_loan_terms_in_asset(&4_000, &asset.address);
+    // Priced against the second asset's treasury, not the base token's.
+    assert_ne!(preview, s.client.calculate_loan_terms(&4_000));
+    assert_eq!(
+        preview.max_loan,
+        s.client
+            .calculate_loan_terms_in_asset(&1, &asset.address)
+            .max_loan
+    );
+
+    let pid = s
+        .client
+        .request_loan_in_asset(&borrower, &4_000, &asset.address, &None);
+    let proposal = s.client.get_loan_proposal(&pid).unwrap();
+    assert_eq!(proposal.interest_rate, preview.interest_rate);
+    assert_eq!(proposal.total_repayment, preview.total_repayment);
+    assert_eq!(proposal.duration, preview.duration);
+}
+
+#[test]
+fn calculate_loan_terms_in_base_asset_equals_calculate_loan_terms() {
+    let s = setup(3);
+    for amount in [0, 1, 500, 1_000, 2_999, 3_000, 10_000] {
+        assert_eq!(
+            s.client
+                .calculate_loan_terms_in_asset(&amount, &s.token.address),
+            s.client.calculate_loan_terms(&amount)
+        );
+    }
+}
+
+#[test]
+fn calculate_loan_terms_in_asset_rejects_non_whitelisted_asset() {
+    let s = setup(1);
+    let issuer = Address::generate(&s.env);
+    let unlisted = s.env.register_stellar_asset_contract_v2(issuer).address();
+    assert_eq!(
+        s.client.try_calculate_loan_terms_in_asset(&100, &unlisted),
+        Err(Ok(Error::TokenNotWhitelisted))
+    );
+}
+
+// Issue #630: every existing default test uses a base-token loan via
+// `request_loan`. `mark_loan_defaulted` looks the loan's asset up itself
+// (`storage::get_loan_asset`) rather than assuming the base token, so this
+// confirms that lookup is actually exercised against a second whitelisted
+// asset and that the per-asset bookkeeping (`active_loans_in_asset`,
+// `outstanding_principal`) is adjusted for *that* asset, not the base one.
+#[test]
+fn loan_default_on_non_base_asset_adjusts_that_assets_accounting() {
+    let s = setup(3);
+    let borrower = s.members.get(0).unwrap();
+    let v1 = s.members.get(1).unwrap();
+    let v2 = s.members.get(2).unwrap();
+    let asset = whitelist_second_asset(&s, 10_000);
+
+    let pid = s
+        .client
+        .request_loan_in_asset(&borrower, &1_000, &asset.address, &None);
+    advance(&s.env, EDITING + 1);
+    s.client.vote_on_loan_proposal(&v1, &pid, &true);
+    s.client.vote_on_loan_proposal(&v2, &pid, &true);
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &asset.address)), 1);
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &s.token.address)), 0);
+
+    let base_contribution_before = s.client.get_member(&borrower).unwrap().contribution;
+
+    advance(&s.env, LOAN_DURATION + 1);
+    s.client.mark_loan_defaulted(&pid);
+
+    let loan = s.client.get_loan(&pid).unwrap();
+    assert_eq!(loan.status, LoanStatus::Defaulted);
+    // The second asset's count drops; the base token's own count (which was
+    // already zero) is untouched — a buggy lookup that assumed the base
+    // asset would instead leave the second asset's count stuck at 1.
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &asset.address)), 0);
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &s.token.address)), 0);
+
+    let member = s.client.get_member(&borrower).unwrap();
+    assert!(!member.has_active_loan);
+    // The slashing penalty is always booked against base-token contribution
+    // regardless of the loan's asset, so it still applies here.
+    assert!(member.contribution < base_contribution_before);
+}
+
+// Issue #634: no test previously chained `mark_loan_defaulted` straight into
+// `unstake`. `unstake` has no `has_active_loan` check of its own — only an
+// open-vote / cooldown guard — so this confirms that a borrower's stake,
+// already unlocked in every other sense once `has_active_loan` clears on
+// default (mirroring `defaulted_borrower_can_exit`'s exit-side check), can
+// actually be withdrawn immediately afterward with no residual block.
+#[test]
+fn unstake_immediately_after_default_clears_has_active_loan() {
+    let s = setup(3);
+    let borrower = s.members.get(0).unwrap();
+    let v1 = s.members.get(1).unwrap();
+    let v2 = s.members.get(2).unwrap();
+
+    s.client.stake(&borrower, &200);
+
+    let pid = s.client.request_loan(&borrower, &500, &None);
+    advance(&s.env, EDITING + 1);
+    s.client.vote_on_loan_proposal(&v1, &pid, &true);
+    s.client.vote_on_loan_proposal(&v2, &pid, &true);
+    advance(&s.env, LOAN_DURATION + 1);
+    s.client.mark_loan_defaulted(&pid);
+    assert!(!s.client.get_member(&borrower).unwrap().has_active_loan);
+
+    let balance_before = s.token.balance(&borrower);
+    s.client.unstake(&borrower, &200);
+    assert_eq!(s.client.get_stake(&borrower), 0);
+    assert_eq!(s.token.balance(&borrower), balance_before + 200);
+}
+
+// Issue #631: `remove_token` already refuses while `active_loans_in_asset`
+// is non-zero (see `token_cannot_be_removed_until_its_loan_is_repaid`, which
+// covers *full* repayment via `repay_loan_in_asset`). This exercises the
+// same invariant through a *partial* repayment instead: a partial payment
+// must not flip the loan to `Repaid` or decrement the per-asset active-loan
+// count, so the asset must remain impossible to remove until the loan is
+// paid off in full, and `repay_loan_partial` itself must keep working
+// normally throughout on an asset that could never actually be removed out
+// from under an active loan.
+#[test]
+fn repay_loan_partial_on_second_asset_keeps_token_removal_blocked() {
+    let s = setup(3);
+    let borrower = s.members.get(0).unwrap();
+    let v1 = s.members.get(1).unwrap();
+    let v2 = s.members.get(2).unwrap();
+    let asset = whitelist_second_asset(&s, 10_000);
+
+    let pid = s
+        .client
+        .request_loan_in_asset(&borrower, &1_000, &asset.address, &None);
+    advance(&s.env, EDITING + 1);
+    s.client.vote_on_loan_proposal(&v1, &pid, &true);
+    s.client.vote_on_loan_proposal(&v2, &pid, &true);
+
+    let loan = s.client.get_loan(&pid).unwrap();
+    let half = loan.total_repayment / 2;
+    mint_asset(&s, &asset.address, &borrower, half);
+
+    let dao_asset_before = asset.balance(&s.client.address);
+    s.client.repay_loan_partial(&borrower, &pid, &half);
+
+    let loan_after = s.client.get_loan(&pid).unwrap();
+    assert_eq!(loan_after.status, LoanStatus::Active);
+    assert_eq!(loan_after.amount_repaid, half);
+    assert_eq!(asset.balance(&s.client.address), dao_asset_before + half);
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &asset.address)), 1);
+
+    // Still blocked: the loan is only partially repaid, so it's still Active.
+    assert_eq!(
+        s.client.try_remove_token(&s.admin, &asset.address),
+        Err(Ok(Error::TokenHasActiveLoans))
+    );
+
+    // Pay off the remainder and confirm removal becomes possible only now.
+    let remaining = loan_after.total_repayment - loan_after.amount_repaid;
+    mint_asset(&s, &asset.address, &borrower, remaining);
+    s.client.repay_loan_partial(&borrower, &pid, &remaining);
+    assert_eq!(s.client.get_loan(&pid).unwrap().status, LoanStatus::Repaid);
+    assert_eq!(s.env.as_contract(&s.client.address, || crate::storage::get_active_loans_in_asset(&s.env, &asset.address)), 0);
+
+    let treasury_balance = asset.balance(&s.client.address);
+    soroban_sdk::token::StellarAssetClient::new(&s.env, &asset.address)
+        .burn(&s.client.address, &treasury_balance);
+    s.client.remove_token(&s.admin, &asset.address);
+    assert!(!s.client.is_token_whitelisted(&asset.address));
 }

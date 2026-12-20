@@ -90,3 +90,31 @@ fn treasury_withdrawal_above_treasury_threshold_requires_quorum() {
     assert_eq!(prop.status, ProposalStatus::Executed);
     assert_eq!(s.token.balance(&dest), 2_500);
 }
+
+// Issue #812: both threshold inputs accept their documented maximum
+// (10_000 bps = 100%) and reject one basis point above it.
+#[test]
+fn thresholds_accept_documented_maximum_and_reject_one_above() {
+    let s = setup(1);
+
+    let mut at_max = policy();
+    at_max.quorum_bps = 10_000;
+    at_max.treasury_threshold = 10_000;
+    s.client.propose_policy_update(&s.admin, &at_max);
+
+    let mut quorum_above_max = policy();
+    quorum_above_max.quorum_bps = 10_001;
+    assert_eq!(
+        s.client
+            .try_propose_policy_update(&s.admin, &quorum_above_max),
+        Err(Ok(crate::Error::InvalidLoanPolicy))
+    );
+
+    let mut treasury_above_max = policy();
+    treasury_above_max.treasury_threshold = 10_001;
+    assert_eq!(
+        s.client
+            .try_propose_policy_update(&s.admin, &treasury_above_max),
+        Err(Ok(crate::Error::InvalidLoanPolicy))
+    );
+}

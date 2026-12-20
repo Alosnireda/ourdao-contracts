@@ -534,3 +534,29 @@ fn stake_is_not_blocked_without_an_unrevealed_commitment() {
     s.env.ledger().with_mut(|li| li.timestamp = reveal_end + 1);
     s.client.stake(&voter, &10_000);
 }
+
+#[test]
+fn reveal_during_commit_phase_returns_not_yet_revealed() {
+    let s = setup(2);
+    let proposer = s.members.get(0).unwrap();
+    let voter = s.members.get(1).unwrap();
+    let dest = Address::generate(&s.env);
+    let reason = String::from_str(&s.env, "secret grant");
+    let pid = s
+        .client
+        .propose_treasury_withdrawal(&proposer, &600, &dest, &reason, &true);
+
+    let salt = BytesN::from_array(&s.env, &[7u8; 32]);
+    let commitment = compute_commitment(&s.env, &voter, pid, true, &salt);
+    s.client.commit_treasury_vote(&voter, &pid, &commitment);
+
+    // Still inside the commit phase: the reveal is refused even with the correct salt.
+    let early = s.client.try_reveal_treasury_vote(&voter, &pid, &true, &salt);
+    assert_eq!(early, Err(Ok(Error::NotYetRevealed)));
+
+    // The rejected reveal tallied nothing.
+    assert_eq!(
+        s.client.get_treasury_proposal(&pid).unwrap().status,
+        ProposalStatus::Pending
+    );
+}

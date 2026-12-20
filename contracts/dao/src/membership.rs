@@ -95,7 +95,8 @@ pub fn exit_dao(env: &Env, member: Address) -> Result<(), Error> {
         return Err(Error::HasActiveLoan);
     }
 
-    let share = take_snapshotted_exit_share(env, &member).unwrap_or(calculate_exit_share(env, &member)?);
+    let share =
+        take_snapshotted_exit_share(env, &member).unwrap_or(calculate_exit_share(env, &member)?);
     let stake = storage::get_stake(env, &member);
     let base_asset = storage::get_token(env)?;
     let pending = compute_pending_yield(env, &member)?;
@@ -145,6 +146,11 @@ pub fn exit_dao(env: &Env, member: Address) -> Result<(), Error> {
             .remove(&storage::DataKey::NameOf(member.clone()));
         env.events()
             .publish((crate::events::NAME_REL,), (name, member.clone()));
+    }
+
+    // Remove the exiting member from their delegatee's delegators list (#460)
+    if let Some(delegatee) = storage::get_delegation(env, &member) {
+        storage::remove_delegator(env, &delegatee, &member);
     }
 
     record.status = MemberStatus::Inactive;
@@ -331,6 +337,12 @@ pub fn delegate_vote(env: &Env, delegator: Address, delegatee: Address) -> Resul
     if delegator == delegatee {
         return Err(Error::InvalidDelegation);
     }
+
+    // Update reverse-delegation index: remove delegator from old delegatee, add to new (#460)
+    if let Some(old_delegatee) = storage::get_delegation(env, &delegator) {
+        storage::remove_delegator(env, &old_delegatee, &delegator);
+    }
+    storage::add_delegator(env, &delegatee, &delegator);
 
     storage::set_delegation(env, &delegator, &delegatee);
     env.events()

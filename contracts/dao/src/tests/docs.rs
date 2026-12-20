@@ -17,6 +17,31 @@ fn content_hash_document() {
     assert_eq!(s.client.get_document(&ProposalKind::Loan, &pid), Some(cid));
 }
 
+#[test]
+fn get_document_returns_none_when_no_hash_is_stored() {
+    let s = setup(1);
+    let member = s.members.get(0).unwrap();
+    let loan_id = s.client.request_loan(&member, &500, &None);
+    let treasury_id = s.client.propose_treasury_withdrawal(
+        &member,
+        &100,
+        &Address::generate(&s.env),
+        &String::from_str(&s.env, "grant"),
+        &false,
+    );
+
+    assert_eq!(s.client.get_document(&ProposalKind::Loan, &loan_id), None);
+    assert_eq!(
+        s.client.get_document(&ProposalKind::Treasury, &treasury_id),
+        None
+    );
+    assert_eq!(s.client.get_document(&ProposalKind::Loan, &99_999), None);
+    assert_eq!(
+        s.client.get_document(&ProposalKind::Treasury, &99_999),
+        None
+    );
+}
+
 // ==================== issue #302: document hash size limit ====================
 #[test]
 fn document_hash_exactly_64_bytes_accepted() {
@@ -166,6 +191,7 @@ fn every_proposal_kind_follows_the_document_extension_contract() {
             assert_eq!(s.client.get_document(&kind, &id), Some(cid.clone()));
         } else {
             assert_eq!(res, Err(Ok(Error::InvalidProposal)));
+            assert_eq!(s.client.get_document(&kind, &id), None);
         }
     }
 }

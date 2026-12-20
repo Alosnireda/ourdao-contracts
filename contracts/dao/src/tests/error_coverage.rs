@@ -466,6 +466,16 @@ fn error_name_taken() {
 }
 
 // NameNotFound = 61
+//
+// Only `release_name` returns `NameNotFound`. `resolve_name` of an unknown
+// name is not an error: it returns `Ok(None)` (#721).
+#[test]
+fn resolve_unknown_name_is_none_not_name_not_found() {
+    let s = setup(1);
+    let name = String::from_str(&s.env, "nonexistent");
+    assert_eq!(s.client.try_resolve_name(&name), Ok(Ok(None)));
+}
+
 #[test]
 fn error_name_not_found() {
     let s = setup(1);

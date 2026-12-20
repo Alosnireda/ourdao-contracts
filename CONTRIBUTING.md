@@ -80,6 +80,17 @@ To run CI's coverage check as well:
 cargo llvm-cov --locked --all-targets --html --fail-under-lines 95
 ```
 
+## Merging
+
+Before merging a pull request to `main`, the following CI checks must all be green:
+
+- **check**: `cargo check --locked --all-targets` — a syntax/compilation gate that runs first
+- **build-and-test**: includes format check, lint (clippy), full test suite, coverage at 95%+, and release wasm build
+- **supply-chain**: `cargo audit` for dependency advisories and `cargo deny check` for licenses, bans, and sources
+- **reproducible-build**: Docker-based reproducible build verification
+
+All these checks are run locally by `make ci` before pushing, and enforced by CI on every push and PR. A PR that fails any of them will not be merged.
+
 ## Running the checks CI runs
 
 ### CI

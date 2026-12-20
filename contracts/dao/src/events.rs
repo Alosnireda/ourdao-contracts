@@ -8,6 +8,7 @@ pub const PREV: Symbol = symbol_short!("prev");
 pub const THRESHOLD: Symbol = symbol_short!("threshold");
 pub const POL_PROP: Symbol = symbol_short!("pol_prop");
 pub const POLICY: Symbol = symbol_short!("policy");
+pub const POL_APPLY: Symbol = symbol_short!("pol_apply");
 pub const POL_CANC: Symbol = symbol_short!("pol_canc");
 pub const PAUSED: Symbol = symbol_short!("paused");
 pub const UNPAUSED: Symbol = symbol_short!("unpaused");
@@ -62,5 +63,6 @@ pub const TTL_BUMPED: Symbol = symbol_short!("TtlBumped");
 #[allow(deprecated)]
 pub fn publish_governance_event(env: &Env, topic: Symbol, proposal_id: u32, actor: Address) {
     let ledger_seq = env.ledger().sequence();
-    env.events().publish((topic,), (proposal_id, actor, ledger_seq));
+    env.events()
+        .publish((topic,), (proposal_id, actor, ledger_seq));
 }

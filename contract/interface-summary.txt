@@ -410,6 +410,11 @@ pub trait Contract {
         reason: soroban_sdk::String,
         private: bool,
     ) -> Result<u32, Error>;
+    fn calculate_loan_terms_in_asset(
+        env: soroban_sdk::Env,
+        amount: i128,
+        asset: soroban_sdk::Address,
+    ) -> Result<LoanTerms, Error>;
     fn get_treasury_balance_in_asset(
         env: soroban_sdk::Env,
         asset: soroban_sdk::Address,
@@ -735,5 +740,6 @@ pub enum Error {
     ExtensionWindowClosed = 103,
     InvalidExtension = 104,
     ExtensionNotFound = 105,
+    RepaymentExceedsPrincipal = 106,
 }
 

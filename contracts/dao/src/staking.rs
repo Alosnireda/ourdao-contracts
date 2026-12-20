@@ -34,11 +34,8 @@ pub fn stake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
         .checked_add(amount)
         .ok_or(Error::ArithmeticOverflow)?;
     storage::set_stake(env, &member, new_stake);
-    storage::set_total_staked(env, total_staked);
-    env.storage().persistent().set(
-        &crate::storage::DataKey::StakeTime(member.clone()),
-        &env.ledger().timestamp(),
-    );
+    storage::set_total_staked(env, storage::get_total_staked(env) + amount);
+    storage::set_stake_time(env, &member, env.ledger().timestamp());
     storage::extend_instance(env);
 
     // Staking is always denominated in the DAO's configured base token.
@@ -103,11 +100,7 @@ pub fn unstake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
         return Err(Error::InsufficientStake);
     }
 
-    let last_stake: u64 = env
-        .storage()
-        .persistent()
-        .get(&crate::storage::DataKey::StakeTime(member.clone()))
-        .unwrap_or(0);
+    let last_stake: u64 = storage::get_stake_time(env, &member);
     let policy = storage::get_policy(env)?;
     if env.ledger().timestamp() < last_stake + policy.cooldown_period {
         return Err(Error::CooldownActive);
@@ -115,24 +108,44 @@ pub fn unstake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
 
     // Issue #175: disallow unstaking while the member has an active pending
     // loan proposal still in the voting phase (collateral must remain locked
-    // until the proposal reaches a terminal state).
+    // until the proposal reaches a terminal state). Also check for open votes
+    // and loan extensions (#461 consolidates these scans).
     let proposal_count = storage::get_proposal_count(env, storage::DataKey::NextProposalId);
     for id in 0..proposal_count {
         if let Some(p) = storage::get_loan_proposal(env, id) {
+            // Check 1: Member is borrower with open proposal in editing/voting
             if p.borrower == member
                 && (p.phase == ProposalPhase::Editing || p.phase == ProposalPhase::Voting)
                 && p.status == ProposalStatus::Pending
                 && env.ledger().timestamp() <= p.editing_period_end.saturating_add(p.voting_period)
             {
+                return Err(Error::StakeLockedByVote);
+            }
+
+            // Check 2: Member has open vote on this proposal (consolidated from second scan)
+            if p.status == ProposalStatus::Pending
+                && env.ledger().timestamp() <= p.editing_period_end.saturating_add(p.voting_period)
+                && storage::has_loan_voted(env, id, &member)
+            {
                 return Err(Error::HasActiveLoan);
+            }
+        }
+
+        // Check 3: Member has voted on a loan extension (ADR-0004)
+        if storage::has_extension_voted(env, id, &member) {
+            if let Some(ext) = storage::get_loan_extension(env, id) {
+                if ext.status == ProposalStatus::Pending
+                    && env.ledger().timestamp() < ext.created_at.saturating_add(ext.voting_period)
+                {
+                    return Err(Error::HasActiveLoan);
+                }
             }
         }
     }
 
     // A vote cast with stake-derived weight must remain backed until that
-    // proposal closes. This includes loan ballots, loan extension ballots
-    // (ADR-0004), treasury ballots, and unrevealed private commitments, not
-    // just the borrower's own request.
+    // proposal closes. This includes treasury ballots and unrevealed private
+    // commitments, not just the borrower's own request.
     let treasury_count = storage::get_proposal_count(env, storage::DataKey::NextTreasuryId);
     for id in 0..treasury_count {
         if let Some(p) = storage::get_treasury_proposal(env, id) {
@@ -147,7 +160,7 @@ pub fn unstake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
                 && (storage::has_treasury_voted(env, id, &member)
                     || storage::get_commit(env, id, &member).is_some())
             {
-                return Err(Error::HasActiveLoan);
+                return Err(Error::StakeLockedByVote);
             }
         }
     }
@@ -157,7 +170,7 @@ pub fn unstake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
                 && env.ledger().timestamp() <= p.editing_period_end.saturating_add(p.voting_period)
                 && storage::has_loan_voted(env, id, &member)
             {
-                return Err(Error::HasActiveLoan);
+                return Err(Error::StakeLockedByVote);
             }
         }
         // Extensions share their loan's id, which is its proposal's id.
@@ -166,7 +179,7 @@ pub fn unstake(env: &Env, member: Address, amount: i128) -> Result<(), Error> {
                 if ext.status == ProposalStatus::Pending
                     && env.ledger().timestamp() < ext.created_at.saturating_add(ext.voting_period)
                 {
-                    return Err(Error::HasActiveLoan);
+                    return Err(Error::StakeLockedByVote);
                 }
             }
         }
@@ -219,7 +232,7 @@ pub fn slash_stake(
 /// (unrevealed private vote commitment) (#765).
 pub fn ensure_no_active_proposal_lock(env: &Env, member: &Address) -> Result<(), Error> {
     if weight_locked_by_commitment(env, member) {
-        return Err(Error::HasActiveLoan);
+        return Err(Error::StakeLockedByVote);
     }
     Ok(())
 }

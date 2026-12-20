@@ -33,6 +33,23 @@ pub fn calculate_loan_terms(env: &Env, amount: i128) -> Result<LoanTerms, Error>
     quote_terms(env, amount, util::treasury_balance(env))
 }
 
+/// [`calculate_loan_terms`] for a loan denominated in `asset`, priced against
+/// the treasury held in that asset: the same quote `request_loan_in_asset`
+/// stores on the proposal (#717). For the base token it equals
+/// [`calculate_loan_terms`].
+///
+/// Errors with `TokenNotWhitelisted` if `asset` is not whitelisted.
+pub fn calculate_loan_terms_in_asset(
+    env: &Env,
+    amount: i128,
+    asset: &Address,
+) -> Result<LoanTerms, Error> {
+    if !storage::is_token_whitelisted(env, asset) {
+        return Err(Error::TokenNotWhitelisted);
+    }
+    quote_terms(env, amount, util::treasury_balance_in_asset(env, asset))
+}
+
 /// [`calculate_loan_terms`] against an explicit treasury balance, so loans in
 /// a non-base asset are priced against the treasury held in that asset.
 fn quote_terms(env: &Env, amount: i128, treasury: i128) -> Result<LoanTerms, Error> {
@@ -150,7 +167,6 @@ pub fn request_loan_in_asset(
     }
 
     let policy = storage::get_policy(env)?;
-    let treasury = util::treasury_balance_in_asset(env, &asset);
     // Same cap the quote reports as `max_loan` (#80), but measured against
     // the treasury left after approved-but-unpaid loans and withdrawals, so a
     // new loan can't be sized against funds already spoken for (#451).
@@ -159,7 +175,7 @@ pub fn request_loan_in_asset(
         return Err(Error::ExceedsTreasuryRatio);
     }
 
-    let terms = quote_terms(env, amount, treasury)?;
+    let terms = calculate_loan_terms_in_asset(env, amount, &asset)?;
     let now = env.ledger().timestamp();
     let id = storage::next_id(env, storage::DataKey::NextProposalId);
     let proposal = LoanProposal {
@@ -717,7 +733,7 @@ fn repay_loan_internal(
 
     env.events().publish(
         (crate::events::LOAN_RPY,),
-        (loan_id, borrower, remaining, asset),
+        (loan_id, borrower, amount, remaining, asset),
     );
     Ok(())
 }

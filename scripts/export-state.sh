@@ -125,6 +125,7 @@ THRESHOLD="$(view get_consensus_threshold)"
 POLICY="$(view get_loan_policy)"
 TOKEN="$(view get_token)"
 PAUSED="$(view is_paused)"
+PAUSER="$(view get_pauser)"
 TOTAL_MEMBERS="$(view get_total_members)"
 ACTIVE_MEMBERS="$(view get_active_members)"
 WHITELISTED="$(view get_whitelisted_tokens)"
@@ -148,13 +149,15 @@ while IFS= read -r member; do
   stake="$(view get_stake --member "${address}")"
   pending="$(view get_pending_yield --member "${address}")"
   name="$(view name_of --owner "${address}")"
-  jq -c --argjson stake "${stake}" --argjson pending_yield "${pending}" --argjson name "${name}" \
-    '. + {stake: $stake, pending_yield: $pending_yield, name: $name}' <<<"${member}" \
+  delegate="$(view get_delegate --member "${address}")"
+  jq -c --argjson stake "${stake}" --argjson pending_yield "${pending}" --argjson name "${name}" --argjson delegate "${delegate}" \
+    '. + {stake: $stake, pending_yield: $pending_yield, name: $name, delegate: $delegate}' <<<"${member}" \
     >>"${WORK}/member_rows.ndjson"
 done <"${WORK}/members.ndjson"
 
 echo "==> Treasury balances" >&2
 : >"${WORK}/assets.ndjson"
+# Collect balances for whitelisted tokens (#610, #611)
 while IFS= read -r asset; do
   balance="$(view get_treasury_balance_in_asset --asset "${asset}")"
   jq -nc --arg asset "${asset}" --argjson balance "${balance}" '{asset: $asset, balance: $balance}' \
@@ -165,6 +168,32 @@ echo "==> Loans and proposals" >&2
 collect "${WORK}/loan_proposals.ndjson" get_loan_proposal_count get_loan_proposal proposal_id
 collect "${WORK}/loans.ndjson" get_loan_proposal_count get_loan loan_id
 collect "${WORK}/treasury_proposals.ndjson" get_treasury_proposal_count get_treasury_proposal proposal_id
+
+# After collecting loans, check for removed tokens with outstanding balance (#611)
+declare -A checked_assets
+while IFS= read -r loan; do
+  asset="$(jq -r '.asset' <<<"${loan}")"
+  if [[ -n "${asset}" && ! -v "checked_assets[${asset}]" ]]; then
+    checked_assets["${asset}"]=1
+    # Only add if not already in whitelisted
+    if ! jq -e '.[] == "'"${asset}"'"' <<<"${WHITELISTED}" &>/dev/null; then
+      balance="$(view get_treasury_balance_in_asset --asset "${asset}")"
+      jq -nc --arg asset "${asset}" --argjson balance "${balance}" '{asset: $asset, balance: $balance}' \
+        >>"${WORK}/assets.ndjson"
+    fi
+  fi
+done <"${WORK}/loans.ndjson"
+
+echo "==> Pending token additions" >&2
+: >"${WORK}/pending_tokens.ndjson"
+# Collect pending token additions for all whitelisted assets (#610)
+while IFS= read -r asset; do
+  pending="$(view get_pending_token_addition --asset "${asset}" 2>/dev/null || echo null)"
+  if [[ "${pending}" != "null" && -n "${pending}" ]]; then
+    jq -nc --arg asset "${asset}" --argjson pending_addition "${pending}" '{asset: $asset, pending_addition: $pending_addition}' \
+      >>"${WORK}/pending_tokens.ndjson"
+  fi
+done < <(jq -r '.[]' <<<"${WHITELISTED}")
 
 echo "==> Documents" >&2
 : >"${WORK}/documents.ndjson"
@@ -182,9 +211,11 @@ export_json() {
     --argjson loan_policy "${POLICY}" \
     --argjson token "${TOKEN}" \
     --argjson paused "${PAUSED}" \
+    --argjson pauser "${PAUSER}" \
     --argjson total_members "${TOTAL_MEMBERS}" \
     --argjson active_members "${ACTIVE_MEMBERS}" \
     --slurpfile treasury_balances "${WORK}/assets.ndjson" \
+    --slurpfile pending_token_additions "${WORK}/pending_tokens.ndjson" \
     --slurpfile members "${WORK}/member_rows.ndjson" \
     --slurpfile loan_proposals "${WORK}/loan_proposals.ndjson" \
     --slurpfile loans "${WORK}/loans.ndjson" \
@@ -200,9 +231,11 @@ export_json() {
       loan_policy: $loan_policy,
       token: $token,
       paused: $paused,
+      pauser: $pauser,
       total_members: $total_members,
       active_members: $active_members,
       treasury_balances: $treasury_balances,
+      pending_token_additions: $pending_token_additions,
       members: $members,
       loan_proposals: $loan_proposals,
       loans: $loans,

@@ -79,13 +79,36 @@ All detected mutants should be addressed by either:
 
 ## Error Coverage Tests
 
-The `error_coverage.rs` test module provides comprehensive testing for all 29 error variants in the contract. These tests ensure that:
+`contracts/dao/src/error.rs` defines **74** `Error` variants (codes `1`–`106`, with gaps for reserved codes). The `error_coverage.rs` test module reaches **62** of them through the public contract API. These tests ensure that:
 
 - Every error path is reachable
 - Errors are properly triggered by contract logic
 - Error messages are meaningful
 
 This high error coverage helps mutation testing detect edge cases and error-handling logic properly.
+
+### Variants not covered by `error_coverage.rs`
+
+The 12 variants appended after `TokenHasActiveLoans = 94` (that is, `WhitelistFull = 95` onward) have no test in `error_coverage.rs`:
+
+| Variant | Code | Tested elsewhere |
+| ------- | ---- | ---------------- |
+| `WhitelistFull` | 95 | `tests/admin.rs` |
+| `TransferAmountMismatch` | 96 | **not tested** |
+| `JoinedAfterProposal` | 97 | `tests/loan_extension.rs` |
+| `TooManyAdmins` | 98 | **not tested** |
+| `TooManyVotesInBatch` | 99 | `tests/loans.rs` |
+| `ArithmeticOverflow` | 100 | `tests/properties.rs` |
+| `SeedLoanMemberMismatch` | 101 | `tests/migration.rs` |
+| `ExtensionAlreadyRequested` | 102 | `tests/loan_extension.rs` |
+| `ExtensionWindowClosed` | 103 | `tests/loan_extension.rs` |
+| `InvalidExtension` | 104 | `tests/loan_extension.rs` |
+| `ExtensionNotFound` | 105 | `tests/loan_extension.rs` |
+| `RepaymentExceedsPrincipal` | 106 | unit test in `error.rs` |
+
+`TransferAmountMismatch` and `TooManyAdmins` are not asserted by any test.
+
+**Keeping these numbers current:** the counts above were verified by counting the `Name = code,` lines in `enum Error` in `error.rs`, and the variants named as `Error::Name` in `tests/error_coverage.rs`. Re-check them, and update this section, whenever a variant is appended to `error.rs`.
 
 ## CI Integration
 

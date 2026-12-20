@@ -49,6 +49,13 @@ voted on with the appropriate `vote_on_loan_proposal` or
 `commit_treasury_vote` first, then `reveal_treasury_vote` during the reveal
 window with the same support value and salt.
 
+Save the salt before you submit the commitment, somewhere you can find it again
+before the reveal window closes. The contract stores only the commitment hash,
+not the salt, and there is no recovery path. If the salt is lost, or the support
+value or salt used at reveal differs from the commit, `reveal_treasury_vote`
+rejects the reveal with `CommitmentMismatch`. The commitment then stays
+unrevealed and the vote is never counted, even though the member was eligible.
+
 Each voter can vote only once per proposal. Review the transaction simulation,
 destination, amount, and proposal ID before approving it in the wallet.
 

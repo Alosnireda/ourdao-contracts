@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn repo_file(path: &str) -> String {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -168,4 +169,92 @@ fn deployments_states_no_tag_and_cross_links_changelog() {
         repo_file("CHANGELOG.md").contains("[DEPLOYMENTS.md](DEPLOYMENTS.md)"),
         "CHANGELOG.md must point readers to DEPLOYMENTS.md for what is deployed"
     );
+}
+
+// ==================== #719 / #724: README and MIGRATION.md ====================
+
+#[test]
+fn readme_documents_bump_dao_ttl_as_permissionless_maintenance() {
+    let readme = repo_file("README.md");
+    let section = readme
+        .split("### Maintenance")
+        .nth(1)
+        .expect("README.md needs a `### Maintenance` ABI subsection")
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(section.contains("`bump_dao_ttl`"));
+    assert!(section.contains("Permissionless"));
+    assert!(section.contains("TtlBumped"));
+    assert!(readme.contains("| `TtlBumped` | `()` | `bump_dao_ttl` |"));
+}
+
+#[test]
+fn migration_docs_describe_the_shipped_seed_entrypoints() {
+    let migration = repo_file("docs/MIGRATION.md");
+    let roadmap = repo_file("README.md");
+    let roadmap = roadmap
+        .split("## Roadmap")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    assert!(
+        !migration.contains("seed_state") && !roadmap.contains("seed_state"),
+        "seeding shipped as the seed_* entrypoints; no `seed_state` call exists"
+    );
+    assert!(!migration.contains("not-yet-implemented"));
+    assert!(!migration.contains("design only"));
+    let entrypoints = entrypoints();
+    for name in [
+        "seed_members",
+        "seed_stakes",
+        "seed_pending_yield",
+        "seed_loans",
+        "seed_names",
+        "seed_docs",
+        "lock_seeding",
+        "is_seeding_locked",
+    ] {
+        assert!(
+            entrypoints.iter().any(|e| e == name),
+            "{name} is not in lib.rs"
+        );
+        assert!(
+            migration.contains(&format!("fn {name}(")),
+            "MIGRATION.md is missing `{name}`"
+        );
+    }
+}
+
+#[test]
+fn make_bindings_invokes_the_documented_generator() {
+    let output = Command::new("make")
+        .args(["-n", "bindings"])
+        .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .expect("make should be installed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.trim() == "./scripts/generate-bindings.sh"));
+    assert!(repo_file("CONTRIBUTING.md").contains("make bindings"));
+}
+
+#[test]
+fn abi_summary_is_generated_as_readable_rust() {
+    let generator = repo_file("scripts/generate-abi.sh");
+    assert!(generator.lines().any(|line| {
+        line.starts_with("stellar contract info interface ")
+            && line.contains("--output rust")
+            && line.ends_with(r#"> "$FRESH_SUMMARY""#)
+    }));
+    let summary = repo_file("contract/interface-summary.txt");
+    assert!(summary.contains("pub trait Contract"));
+    assert!(summary.contains("fn expire_treasury_proposal("));
 }

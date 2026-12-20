@@ -63,7 +63,7 @@ This repository is one of three that make up OurDAO:
 
 ### Uninitialized contracts
 
-Every view that reads DAO configuration or the registry (`get_token`, `get_admins`, `is_admin`, `get_loan_policy`, `get_consensus_threshold`, `get_treasury_balance`, `calculate_loan_terms`, `calculate_exit_share`, `resolve_name`, `name_of`, `get_document`) returns `Error::NotInitialized` before `initialize` has run, instead of trapping or returning an ambiguous `None`. Call `is_initialized()` first to probe an unknown address. Per-record lookups such as `get_member` and `get_loan` still return `None` for a missing record.
+Every view that reads DAO configuration or the registry (`get_token`, `get_admins`, `is_admin`, `get_loan_policy`, `get_consensus_threshold`, `get_treasury_balance`, `calculate_loan_terms`, `calculate_exit_share`, `resolve_name`, `name_of`) returns `Error::NotInitialized` before `initialize` has run, instead of trapping or returning an ambiguous `None`. Call `is_initialized()` first to probe an unknown address. Per-record lookups such as `get_member` and `get_loan` still return `None` for a missing record. `get_document` also returns `Error::NotInitialized` before initialization; after initialization it returns the stored hash for a `(kind, proposal_id)` pair without checking proposal existence. `None` means no hash is stored, not necessarily that the proposal exists without a document. This intentional behavior preserves sparse document records restored by `seed_docs`; clients that need to distinguish proposal existence must use the corresponding proposal view.
 
 ## Additional feature modules
 
@@ -115,9 +115,20 @@ contracts/dao/
     util.rs        # token client, auth guards, vote math
     tests/         # test suite, one module per contract module (`cargo test`)
   scripts/
-    deploy-testnet.sh   # builds, deploys AND initializes; --dry-run, guarded against non-testnet
-    export-state.sh     # dumps a deployed DAO's live state to JSON via read-only views
-    keeper.sh           # permissionless keeper: marks overdue loans defaulted, expires stale proposals
+    bench-cost.sh                  # entrypoint cost benchmark: checks for O(n) regressions across DAO sizes
+    build-reproducible.sh          # Docker-based reproducible wasm build (run twice and compared)
+    check-readme-abi.sh            # checks every public entrypoint is documented in the README ABI section
+    check_error_codes.py           # enforces append-only error codes against a base ref
+    deploy-testnet.sh              # builds, deploys AND initializes; --dry-run, guarded against non-testnet
+    export-state.sh                # dumps a deployed DAO's live state to JSON via read-only views
+    generate-abi.sh                # regenerates contract/ ABI artifacts; --check for CI drift detection
+    generate-bindings.sh           # regenerates the TypeScript client in bindings/ts; --check for CI
+    keeper.sh                      # permissionless keeper: marks overdue loans defaulted, expires stale proposals
+    lib/common.sh                  # shared CLI helpers for keeper.sh, export-state.sh and deploy-testnet.sh
+    test-deploy-testnet.sh         # test: deploy-testnet.sh refuses unrecognized network names
+    test-export-state.sh           # smoke test: export-state.sh output contains the keys docs/MIGRATION.md requires
+    test-export-expired-member.sh  # test fixture: export-state.sh expired-member warning path
+    test_check_error_codes.py      # tests for check_error_codes.py
 ```
 
 ## Public interface (ABI)
@@ -220,6 +231,7 @@ The generated source of truth for the full interface (every argument, return typ
 | `get_delegate` |
 | `has_voted` |
 | `calculate_loan_terms` |
+| `calculate_loan_terms_in_asset` |
 | `calculate_exit_share` |
 | `list_members` |
 | `list_treasury_proposals` |
@@ -232,6 +244,14 @@ The generated source of truth for the full interface (every argument, return typ
 | `seed_docs` |
 | `lock_seeding` |
 | `is_seeding_locked` |
+
+### Maintenance
+
+| Method | Auth | What it does |
+|---|---|---|
+| `bump_dao_ttl` | Permissionless: no arguments, anyone may call | Extends the contract's instance-storage TTL so instance data (config, admins, counters) stays live between periods of other activity, and emits [`TtlBumped`](#event-catalog). Like the [keeper calls](#architecture--design-decisions) `mark_loan_defaulted` and `expire_loan_proposal`, the caller only pays the fee and cannot change anything else. |
+
+State migration onto a fresh deployment uses the `seed_*` entrypoints and `lock_seeding` above; see [`docs/MIGRATION.md`](./docs/MIGRATION.md#seed-entrypoints).
 
 ## Event catalog
 
@@ -370,6 +390,8 @@ Numeric codes are stable and part of the ABI — new variants get appended rathe
 | 103 | `ExtensionWindowClosed` |
 | 104 | `InvalidExtension` |
 | 105 | `ExtensionNotFound` |
+| 106 | `RepaymentExceedsPrincipal` |
+| 107 | `StakeLockedByVote` |
 
 ## Build & test
 
@@ -398,7 +420,7 @@ cargo build --target wasm32v1-none --release
 stellar contract build --optimize
 ```
 
-CI (`.github/workflows/ci.yml`) first runs a fast `check` job (`cargo check --locked --all-targets`) that the other build jobs depend on, then runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, and the wasm build in one job on every push and PR. A separate `audit` job runs `cargo audit` on the same triggers — it's split out so a newly published advisory (which can land against a pin we already know about and can't move, like the one below) surfaces visibly without blocking merges on unrelated PRs.
+CI (`.github/workflows/ci.yml`) first runs a fast `check` job (`cargo check --locked --all-targets`) that the other build jobs depend on, then runs `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, and the wasm build in one job on every push and PR. That job also runs a coverage gate, `cargo llvm-cov --locked --all-targets --html --fail-under-lines 95`, which fails the job if line coverage drops below 95%. A separate `audit` job runs `cargo audit` on the same triggers — it's split out so a newly published advisory (which can land against a pin we already know about and can't move, like the one below) surfaces visibly without blocking merges on unrelated PRs.
 
 > **Note on dependencies:** `Cargo.lock` pins `ed25519-dalek` to `2.2.0`. A newer
 > transitive release (`3.0.0`) is incompatible with the pinned `rand_core` used by
@@ -516,7 +538,6 @@ Found a vulnerability? See [SECURITY.md](./SECURITY.md) for scope and how to rep
 ## Roadmap
 
 - External security audit before any mainnet consideration.
-- Implement the `seed_state` migration entrypoint designed in [`docs/MIGRATION.md`](./docs/MIGRATION.md) (the doc itself is done; the contract-side entrypoint is a follow-up).
 - Deeper integration testing against `ourdao-backend`'s indexer (event schema drift detection).
   The [`Integration Test`](./.github/workflows/integration.yml) workflow is a placeholder for this
   and is **disabled** (it runs only when triggered by hand, never on push or PR) until the scripts it

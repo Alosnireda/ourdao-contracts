@@ -129,14 +129,12 @@ pub fn voting_weight(env: &Env, who: &Address) -> i128 {
         return 0; // delegated their vote away
     }
     let mut total = BASE_VOTE_WEIGHT + stake_boost(storage::get_stake(env, who));
-    for member in storage::get_members(env).iter() {
-        if let Some(delegatee) = storage::get_delegation(env, &member) {
-            if delegatee == *who {
-                if let Some(m) = storage::get_member(env, &member) {
-                    if m.status == MemberStatus::ActiveMember {
-                        total += BASE_VOTE_WEIGHT + stake_boost(storage::get_stake(env, &member));
-                    }
-                }
+
+    // Use reverse-delegation index to avoid scanning all members (#460)
+    for delegator in storage::get_delegators(env, who).iter() {
+        if let Some(m) = storage::get_member(env, &delegator) {
+            if m.status == MemberStatus::ActiveMember {
+                total += BASE_VOTE_WEIGHT + stake_boost(storage::get_stake(env, &delegator));
             }
         }
     }
@@ -297,12 +295,20 @@ pub fn available_treasury_in_asset(env: &Env, asset: &Address) -> i128 {
 /// Computes `(amount * numerator) / denominator` using checked `i128`
 /// arithmetic, returning `Error::ArithmeticOverflow` instead of panicking on
 /// large treasuries (#774).
-pub fn checked_share_mul_div(amount: i128, numerator: i128, denominator: i128) -> Result<i128, Error> {
+pub fn checked_share_mul_div(
+    amount: i128,
+    numerator: i128,
+    denominator: i128,
+) -> Result<i128, Error> {
     if denominator <= 0 {
         return Err(Error::InvalidAmount);
     }
-    let product = amount.checked_mul(numerator).ok_or(Error::ArithmeticOverflow)?;
-    product.checked_div(denominator).ok_or(Error::ArithmeticOverflow)
+    let product = amount
+        .checked_mul(numerator)
+        .ok_or(Error::ArithmeticOverflow)?;
+    product
+        .checked_div(denominator)
+        .ok_or(Error::ArithmeticOverflow)
 }
 
 #[cfg(test)]

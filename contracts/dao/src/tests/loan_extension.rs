@@ -446,3 +446,36 @@ fn extension_requests_take_no_documents() {
         Err(Ok(Error::InvalidProposal))
     );
 }
+
+// Issue #813: pause covers both loan-extension entrypoints, and unpausing
+// restores them without consuming the loan's single extension request.
+#[test]
+fn extension_request_and_vote_are_rejected_while_paused() {
+    let s = setup(4);
+    let borrower = borrower_of(&s);
+    let v1 = s.members.get(1).unwrap();
+    let id = active_loan(&s);
+
+    s.client.pause(&s.admin);
+    assert_eq!(
+        s.client.try_request_loan_extension(&borrower, &id, &DAY),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(s.client.get_loan_extension(&id), None);
+
+    s.client.unpause(&s.admin);
+    s.client.request_loan_extension(&borrower, &id, &DAY);
+
+    s.client.pause(&s.admin);
+    assert_eq!(
+        s.client.try_vote_on_loan_extension(&v1, &id, &true),
+        Err(Ok(Error::Paused))
+    );
+    let ext = s.client.get_loan_extension(&id).unwrap();
+    assert_eq!(ext.status, ProposalStatus::Pending);
+    assert_eq!(ext.votes_cast, 0);
+
+    s.client.unpause(&s.admin);
+    s.client.vote_on_loan_extension(&v1, &id, &true);
+    assert_eq!(s.client.get_loan_extension(&id).unwrap().votes_cast, 1);
+}

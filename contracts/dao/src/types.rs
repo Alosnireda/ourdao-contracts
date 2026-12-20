@@ -327,6 +327,9 @@ pub struct ProposalVote {
 pub struct SeedStakeEntry {
     pub address: Address,
     pub amount: i128,
+    /// The timestamp of the member's last stake in the old deployment, used to
+    /// enforce the cooldown period. Stored as the StakeTime entry (#609).
+    pub last_stake: u64,
 }
 
 /// Pending yield for a member. `amount` is stored as the negative yield snapshot

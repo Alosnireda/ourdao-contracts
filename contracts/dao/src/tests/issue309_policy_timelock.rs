@@ -1,5 +1,9 @@
 use super::common::*;
+use crate::types::LoanPolicy;
 use crate::Error;
+use soroban_sdk::testutils::Events as _;
+use soroban_sdk::xdr::ContractEventBody;
+use soroban_sdk::{Address, TryFromVal, Val};
 
 // ==================== issue #309: tests for propose/execute/cancel_policy_update time-lock ====================
 #[test]
@@ -18,6 +22,27 @@ fn policy_update_timelock_propose_and_execute() {
     // Advance past timelock
     advance(&s.env, crate::admin::TIMELOCK_DURATION);
     s.client.execute_policy_update(&s.admin);
+
+    let event = s
+        .env
+        .events()
+        .all()
+        .events()
+        .iter()
+        .rev()
+        .find(|event| {
+            let ContractEventBody::V0(body) = &event.body;
+            matches!(body.topics.first(), Some(soroban_sdk::xdr::ScVal::Symbol(symbol)) if symbol.0.to_utf8_string_lossy() == "pol_apply")
+        })
+        .expect("policy application event not found")
+        .clone();
+    let ContractEventBody::V0(body) = &event.body;
+    let data = Val::try_from_val(&s.env, &body.data).unwrap();
+    let (actor, old_policy, applied_policy) =
+        <(Address, LoanPolicy, LoanPolicy)>::try_from_val(&s.env, &data).unwrap();
+    assert_eq!(actor, s.admin);
+    assert_eq!(applied_policy, policy);
+    assert_ne!(old_policy, applied_policy);
 
     let updated = s.client.get_loan_policy();
     assert_eq!(updated.max_interest_rate, 1_200);

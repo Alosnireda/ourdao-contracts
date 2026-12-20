@@ -415,6 +415,55 @@ fn propose_treasury_withdrawal_rejects_self_destination() {
     assert_eq!(res_asset, Err(Ok(Error::InvalidProposal)));
 }
 
+// ==================== issue #741: empty / oversized reason rejected ====================
+#[test]
+fn propose_treasury_withdrawal_rejects_empty_reason() {
+    let s = setup(2);
+    let proposer = s.members.get(0).unwrap();
+    let dest = Address::generate(&s.env);
+    let empty = String::from_str(&s.env, "");
+
+    let res = s
+        .client
+        .try_propose_treasury_withdrawal(&proposer, &100, &dest, &empty, &false);
+    assert_eq!(res, Err(Ok(Error::InvalidProposal)));
+
+    let res_asset = s.client.try_propose_withdrawal_in_asset(
+        &proposer,
+        &100,
+        &s.token.address,
+        &dest,
+        &empty,
+        &false,
+    );
+    assert_eq!(res_asset, Err(Ok(Error::InvalidProposal)));
+}
+
+#[test]
+fn propose_treasury_withdrawal_rejects_oversized_reason() {
+    let s = setup(2);
+    let proposer = s.members.get(0).unwrap();
+    let dest = Address::generate(&s.env);
+    // 257 bytes — one over the 256-byte limit.
+    let long: std::string::String = "a".repeat(257);
+    let reason = String::from_str(&s.env, &long);
+
+    let res = s
+        .client
+        .try_propose_treasury_withdrawal(&proposer, &100, &dest, &reason, &false);
+    assert_eq!(res, Err(Ok(Error::InvalidProposal)));
+
+    let res_asset = s.client.try_propose_withdrawal_in_asset(
+        &proposer,
+        &100,
+        &s.token.address,
+        &dest,
+        &reason,
+        &false,
+    );
+    assert_eq!(res_asset, Err(Ok(Error::InvalidProposal)));
+}
+
 // ==================== issue #285: single-token withdrawal entrypoint ====================
 
 /// Propose → vote → vote (executes) through one entrypoint family, observing
@@ -823,7 +872,7 @@ fn public_treasury_proposal_still_expires_after_one_voting_period() {
     // One second past a single voting_period is enough: the private-proposal
     // fix must not stretch the public deadline to 2 * voting_period.
     set_time(&s, created_at + VOTING_PERIOD + 1);
-    s.client.expire_treasury_proposal(&pid);
+    assert_eq!(s.client.try_expire_treasury_proposal(&pid), Ok(Ok(())));
     assert_eq!(
         s.client.get_treasury_proposal(&pid).unwrap().status,
         ProposalStatus::Expired
@@ -846,8 +895,9 @@ fn list_treasury_proposals_pages_by_id() {
     }
 
     assert_eq!(s.client.list_treasury_proposals(&0, &10).len(), 2);
-    let second = s.client.list_treasury_proposals(&1, &1);
+    let second = s.client.list_treasury_proposals(&1, &3);
     assert_eq!(second.len(), 1);
     assert_eq!(second.get(0).unwrap().id, 1);
+    assert!(s.client.list_treasury_proposals(&2, &1).is_empty());
     assert!(s.client.list_treasury_proposals(&5, &1).is_empty());
 }

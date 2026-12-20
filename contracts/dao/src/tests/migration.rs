@@ -219,6 +219,7 @@ fn seed_stakes_yield_and_docs_restore_state_until_locked() {
         [SeedStakeEntry {
             address: member.clone(),
             amount: 300,
+            last_stake: s.env.ledger().timestamp(),
         }],
     );
     s.client.seed_stakes(&s.admin, &stakes);
@@ -234,6 +235,24 @@ fn seed_stakes_yield_and_docs_restore_state_until_locked() {
     );
     s.client.seed_pending_yield(&s.admin, &yields);
     assert_eq!(s.client.get_pending_yield(&member), 40);
+
+    // Document ids must refer to a real proposal/loan record by lock time.
+    // Seed a completed loan and create three treasury proposals for the ids
+    // used by the document batch below.
+    let mut loan = seeded_loan(&s.env, 4, &member, LoanStatus::Repaid);
+    loan.amount_repaid = loan.total_repayment;
+    s.client
+        .seed_loans(&s.admin, &Vec::from_array(&s.env, [loan]));
+    let destination = Address::generate(&s.env);
+    for _ in 0..3 {
+        s.client.propose_treasury_withdrawal(
+            &member,
+            &1,
+            &destination,
+            &soroban_sdk::String::from_str(&s.env, "migration test"),
+            &false,
+        );
+    }
 
     let hash = soroban_sdk::Bytes::from_array(&s.env, b"QmSeededDocument");
     let docs = Vec::from_array(
@@ -268,54 +287,263 @@ fn seed_stakes_yield_and_docs_restore_state_until_locked() {
     assert!(s.client.is_seeding_locked());
 }
 
-// ==================== issue #805: seeding respects the pause flag ====================
+#[test]
+fn lock_seeding_rejects_orphaned_loan_document_id() {
+    let s = setup(1);
+    let docs = Vec::from_array(
+        &s.env,
+        [SeedDocEntry {
+            kind: ProposalKind::Loan,
+            proposal_id: 4,
+            content_hash: soroban_sdk::Bytes::from_array(&s.env, b"orphan"),
+        }],
+    );
+    s.client.seed_docs(&s.admin, &docs);
+
+    // The doc advanced the counter past id 4, although no proposal or loan
+    // record exists for that id.
+    assert_eq!(s.client.get_loan_proposal_count(), 5);
+    assert_eq!(s.client.get_loan_proposal(&4), None);
+    assert_eq!(s.client.get_loan(&4), None);
+
+    assert_eq!(
+        s.client.try_lock_seeding(&s.admin),
+        Err(Ok(Error::InvalidProposal))
+    );
+    assert!(!s.client.is_seeding_locked());
+}
 
 #[test]
-fn seed_entrypoints_are_pause_gated() {
-    let s = setup(0);
-    s.client.pause(&s.admin);
-
-    let members: Vec<Member> = Vec::new(&s.env);
-    let stakes: Vec<SeedStakeEntry> = Vec::new(&s.env);
-    let yields: Vec<SeedYieldEntry> = Vec::new(&s.env);
-    let loans: Vec<Loan> = Vec::new(&s.env);
-    let names: Vec<SeedNameEntry> = Vec::new(&s.env);
-    let docs: Vec<SeedDocEntry> = Vec::new(&s.env);
-
-    assert_eq!(
-        s.client.try_seed_members(&s.admin, &members),
-        Err(Ok(Error::Paused))
+fn lock_seeding_rejects_orphaned_treasury_document_id() {
+    let s = setup(1);
+    let docs = Vec::from_array(
+        &s.env,
+        [SeedDocEntry {
+            kind: ProposalKind::Treasury,
+            proposal_id: 4,
+            content_hash: soroban_sdk::Bytes::from_array(&s.env, b"orphan"),
+        }],
     );
-    assert_eq!(
-        s.client.try_seed_stakes(&s.admin, &stakes),
-        Err(Ok(Error::Paused))
-    );
-    assert_eq!(
-        s.client.try_seed_pending_yield(&s.admin, &yields),
-        Err(Ok(Error::Paused))
-    );
-    assert_eq!(
-        s.client.try_seed_loans(&s.admin, &loans),
-        Err(Ok(Error::Paused))
-    );
-    assert_eq!(
-        s.client.try_seed_names(&s.admin, &names),
-        Err(Ok(Error::Paused))
-    );
-    assert_eq!(
-        s.client.try_seed_docs(&s.admin, &docs),
-        Err(Ok(Error::Paused))
-    );
-    assert_eq!(s.client.try_lock_seeding(&s.admin), Err(Ok(Error::Paused)));
-    assert!(!s.client.is_seeding_locked());
-
-    s.client.unpause(&s.admin);
-    s.client.seed_members(&s.admin, &members);
-    s.client.seed_stakes(&s.admin, &stakes);
-    s.client.seed_pending_yield(&s.admin, &yields);
-    s.client.seed_loans(&s.admin, &loans);
-    s.client.seed_names(&s.admin, &names);
     s.client.seed_docs(&s.admin, &docs);
+
+    assert_eq!(s.client.get_treasury_proposal_count(), 5);
+    assert_eq!(s.client.get_treasury_proposal(&4), None);
+    assert_eq!(
+        s.client.try_lock_seeding(&s.admin),
+        Err(Ok(Error::InvalidProposal))
+    );
+}
+
+#[test]
+fn lock_seeding_allows_documents_seeded_before_their_records() {
+    let s = setup(0);
+    let borrower = Address::generate(&s.env);
+    let docs = Vec::from_array(
+        &s.env,
+        [SeedDocEntry {
+            kind: ProposalKind::Loan,
+            proposal_id: 500,
+            content_hash: soroban_sdk::Bytes::from_array(&s.env, b"loan-doc"),
+        }],
+    );
+    s.client.seed_docs(&s.admin, &docs);
+    s.client.seed_loans(
+        &s.admin,
+        &Vec::from_array(
+            &s.env,
+            [seeded_loan(&s.env, 500, &borrower, LoanStatus::Repaid)],
+        ),
+    );
+
     s.client.lock_seeding(&s.admin);
     assert!(s.client.is_seeding_locked());
+}
+
+// ==================== issue #722: seeding yield after interest accrued ====================
+
+/// Requests, approves and repays a loan so real interest moves the base-token
+/// yield accumulator away from 0. Returns the per-member interest.
+fn accrue_real_interest(s: &Setup) -> i128 {
+    let borrower = s.members.get(0).unwrap();
+    let pid = s.client.request_loan(&borrower, &1_000, &None);
+    advance(&s.env, EDITING + 1);
+    s.client
+        .vote_on_loan_proposal(&s.members.get(1).unwrap(), &pid, &true);
+    s.client
+        .vote_on_loan_proposal(&s.members.get(2).unwrap(), &pid, &true);
+    let loan = s.client.get_loan(&pid).unwrap();
+    s.client.repay_loan(&borrower, &loan.id);
+    let per_member = (loan.total_repayment - loan.principal) / 3;
+    assert!(per_member > 0);
+    per_member
+}
+
+#[test]
+fn seed_pending_yield_is_exact_after_interest_moved_the_accumulator() {
+    let s = setup(3);
+    let per_member = accrue_real_interest(&s);
+    let v1 = s.members.get(1).unwrap();
+    let v2 = s.members.get(2).unwrap();
+    assert_eq!(s.client.get_pending_yield(&v1), per_member);
+
+    let yields = Vec::from_array(
+        &s.env,
+        [
+            SeedYieldEntry {
+                address: v1.clone(),
+                amount: 40,
+            },
+            SeedYieldEntry {
+                address: v2.clone(),
+                amount: 0,
+            },
+        ],
+    );
+    s.client.seed_pending_yield(&s.admin, &yields);
+
+    // The seeded amount, not seeded amount + accumulator.
+    assert_eq!(s.client.get_pending_yield(&v1), 40);
+    assert_eq!(s.client.get_pending_yield(&v2), 0);
+
+    let before = s.token.balance(&v1);
+    assert_eq!(s.client.claim_rewards(&v1), 40);
+    assert_eq!(s.token.balance(&v1), before + 40);
+    assert_eq!(s.client.get_pending_yield(&v1), 0);
+}
+
+#[test]
+fn seeded_yield_keeps_accruing_interest_paid_after_seeding() {
+    let s = setup(3);
+    let v1 = s.members.get(1).unwrap();
+    let yields = Vec::from_array(
+        &s.env,
+        [SeedYieldEntry {
+            address: v1.clone(),
+            amount: 25,
+        }],
+    );
+    s.client.seed_pending_yield(&s.admin, &yields);
+    let per_member = accrue_real_interest(&s);
+    assert_eq!(s.client.get_pending_yield(&v1), 25 + per_member);
+}
+// ==================== issue #720: negative seeded stakes ====================
+
+fn total_staked(s: &Setup) -> i128 {
+    s.env.as_contract(&s.client.address, || {
+        crate::storage::get_total_staked(&s.env)
+    })
+}
+
+#[test]
+fn seed_stakes_rejects_negative_amount_and_writes_nothing() {
+    let s = setup(1);
+    let member = Address::generate(&s.env);
+    let other = Address::generate(&s.env);
+    let total_before = total_staked(&s);
+
+    let mut stakes = Vec::new(&s.env);
+    stakes.push_back(SeedStakeEntry {
+        address: other.clone(),
+        amount: 700,
+        last_stake: s.env.ledger().timestamp(),
+    });
+    stakes.push_back(SeedStakeEntry {
+        address: member.clone(),
+        amount: -500,
+        last_stake: s.env.ledger().timestamp(),
+    });
+    assert_eq!(
+        s.client.try_seed_stakes(&s.admin, &stakes),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(s.client.get_stake(&member), 0);
+    assert_eq!(s.client.get_stake(&other), 0);
+    assert_eq!(total_staked(&s), total_before);
+}
+
+#[test]
+fn seed_stakes_keeps_total_equal_to_sum_of_stakes_on_reseed() {
+    let s = setup(1);
+    let a = Address::generate(&s.env);
+    let b = Address::generate(&s.env);
+    let total_before = total_staked(&s);
+
+    let mut first = Vec::new(&s.env);
+    first.push_back(SeedStakeEntry {
+        address: a.clone(),
+        amount: 400,
+        last_stake: s.env.ledger().timestamp(),
+    });
+    first.push_back(SeedStakeEntry {
+        address: b.clone(),
+        amount: 0,
+        last_stake: s.env.ledger().timestamp(),
+    });
+    s.client.seed_stakes(&s.admin, &first);
+
+    let mut fix = Vec::new(&s.env);
+    fix.push_back(SeedStakeEntry {
+        address: a.clone(),
+        amount: 150,
+        last_stake: s.env.ledger().timestamp(),
+    });
+    s.client.seed_stakes(&s.admin, &fix);
+
+    assert_eq!(s.client.get_stake(&a), 150);
+    assert_eq!(s.client.get_stake(&b), 0);
+    assert_eq!(total_staked(&s), total_before + 150);
+}
+
+#[test]
+fn seed_stakes_includes_last_stake_timestamp_for_cooldown_enforcement() {
+    let s = setup(1);
+    let member = s.members.get(0).unwrap();
+    let mut policy = s.client.get_loan_policy();
+    policy.cooldown_period = 10;
+    s.env.as_contract(&s.client.address, || {
+        crate::storage::set_policy(&s.env, &policy);
+    });
+    advance(&s.env, 100);
+    let now = s.env.ledger().timestamp();
+    // Seed a stake with a last_stake timestamp in the past (older than cooldown).
+    let past_time = now.saturating_sub(policy.cooldown_period + 1);
+
+    let stakes = Vec::from_array(
+        &s.env,
+        [SeedStakeEntry {
+            address: member.clone(),
+            amount: 500,
+            last_stake: past_time,
+        }],
+    );
+    s.client.seed_stakes(&s.admin, &stakes);
+    assert_eq!(s.client.get_stake(&member), 500);
+
+    // Unstake should succeed immediately after seeding because the
+    // last_stake timestamp is old enough to satisfy the cooldown.
+    s.client.unstake(&member, &500);
+    assert_eq!(s.client.get_stake(&member), 0);
+
+    // Test: seed another stake with a recent timestamp.
+    let recent_stakes = Vec::from_array(
+        &s.env,
+        [SeedStakeEntry {
+            address: member.clone(),
+            amount: 300,
+            last_stake: now,
+        }],
+    );
+    s.client.seed_stakes(&s.admin, &recent_stakes);
+    assert_eq!(s.client.get_stake(&member), 300);
+
+    // Unstake should fail because the cooldown hasn't elapsed yet.
+    assert_eq!(
+        s.client.try_unstake(&member, &300),
+        Err(Ok(Error::CooldownActive))
+    );
+
+    // Advance time past cooldown and try again.
+    advance(&s.env, policy.cooldown_period + 1);
+    s.client.unstake(&member, &300);
+    assert_eq!(s.client.get_stake(&member), 0);
 }

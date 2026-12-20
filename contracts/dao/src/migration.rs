@@ -84,6 +84,10 @@ pub fn seed_members(
     Ok(())
 }
 
+/// Seeds per-member stakes and keeps `TotalStaked` equal to their sum,
+/// subtracting a re-seeded member's previous stake first. Rejects the whole
+/// batch with `InvalidAmount` if any amount is negative, so a member's stake
+/// and the aggregate can never disagree (#720).
 pub fn seed_stakes(
     env: &Env,
     caller: soroban_sdk::Address,
@@ -93,20 +97,34 @@ pub fn seed_stakes(
     require_seeding_open(env)?;
     storage::extend_instance(env);
 
+    // A stake can never be negative on any other path, so a negative seed
+    // amount is a bad payload: reject the whole batch before writing (#720).
+    if stakes.iter().any(|entry| entry.amount < 0) {
+        return Err(Error::InvalidAmount);
+    }
+
     let mut total_staked = storage::get_total_staked(env);
     for entry in stakes.iter() {
         let prev = storage::get_stake(env, &entry.address);
-        total_staked = total_staked.saturating_sub(prev) + entry.amount.max(0);
+        total_staked = total_staked.saturating_sub(prev) + entry.amount;
         storage::set_stake(env, &entry.address, entry.amount);
+        // Write the StakeTime entry to enforce cooldown period on unstaking (#609).
+        env.storage().persistent().set(
+            &crate::storage::DataKey::StakeTime(entry.address.clone()),
+            &entry.last_stake,
+        );
     }
     storage::set_total_staked(env, total_staked);
 
     Ok(())
 }
 
-/// Seeds pending yield. Per `docs/MIGRATION.md`: leaves the accumulator at 0
-/// and stores `-amount` as the member's yield snapshot, so the formula
-/// `(accumulator - snapshot).max(0)` reconstructs the correct pending yield.
+/// Seeds pending base-token yield. Stores `accumulator - amount` as the
+/// member's yield snapshot, so `get_pending_yield`'s formula
+/// `(accumulator - snapshot).max(0)` returns exactly `amount` right after
+/// seeding, whatever the accumulator holds. Interest paid on the new
+/// contract before seeding (a nonzero accumulator) therefore neither adds to
+/// nor erases the seeded amount (#722). Negative amounts seed 0.
 pub fn seed_pending_yield(
     env: &Env,
     caller: soroban_sdk::Address,
@@ -117,8 +135,12 @@ pub fn seed_pending_yield(
     storage::extend_instance(env);
 
     let base_asset = storage::get_token(env)?;
+    let accumulator = storage::get_yield_accumulator(env, &base_asset);
     for entry in yields.iter() {
-        storage::set_yield_snapshot(env, &entry.address, &base_asset, -entry.amount.max(0));
+        let snapshot = accumulator
+            .checked_sub(entry.amount.max(0))
+            .ok_or(Error::ArithmeticOverflow)?;
+        storage::set_yield_snapshot(env, &entry.address, &base_asset, snapshot);
     }
 
     Ok(())
@@ -191,9 +213,17 @@ pub fn seed_docs(
         match entry.kind {
             crate::storage::ProposalKind::Loan => {
                 storage::set_next_proposal_id_at_least(env, entry.proposal_id + 1);
+                if storage::get_loan_proposal(env, entry.proposal_id).is_none()
+                    && storage::get_loan(env, entry.proposal_id).is_none()
+                {
+                    storage::record_migration_doc_id(env, entry.kind, entry.proposal_id);
+                }
             }
             crate::storage::ProposalKind::Treasury => {
                 storage::set_next_treasury_id_at_least(env, entry.proposal_id + 1);
+                if storage::get_treasury_proposal(env, entry.proposal_id).is_none() {
+                    storage::record_migration_doc_id(env, entry.kind, entry.proposal_id);
+                }
             }
             // `attach_document` never stores one, so a seed can't carry one.
             crate::storage::ProposalKind::LoanExtension => return Err(Error::InvalidProposal),
@@ -212,6 +242,21 @@ pub fn lock_seeding(env: &Env, caller: soroban_sdk::Address) -> Result<(), Error
     if storage::is_seeding_locked(env) {
         return Err(Error::SeedingAlreadyLocked);
     }
+
+    // A document advances its proposal-family id counter. Before closing the
+    // seeding window, ensure every such reservation belongs to a real record;
+    // otherwise the id would be skipped forever with only an orphaned doc.
+    for id in storage::get_migration_doc_ids(env, crate::storage::ProposalKind::Loan) {
+        if storage::get_loan_proposal(env, id).is_none() && storage::get_loan(env, id).is_none() {
+            return Err(Error::InvalidProposal);
+        }
+    }
+    for id in storage::get_migration_doc_ids(env, crate::storage::ProposalKind::Treasury) {
+        if storage::get_treasury_proposal(env, id).is_none() {
+            return Err(Error::InvalidProposal);
+        }
+    }
+
     storage::extend_instance(env);
     storage::lock_seeding(env);
     Ok(())

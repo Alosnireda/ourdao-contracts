@@ -79,6 +79,9 @@ pub(crate) enum DataKey {
     MemberYieldSnapshot(Address),
     // staking, registry, and document modules
     Doc(ProposalKind, u32),
+    /// Proposal ids referenced by documents seeded during migration; checked
+    /// against actual proposal/loan records before seeding is locked.
+    MigrationDocIds(ProposalKind),
     Name(String),
     NameOf(Address),
     Commit(u32, Address),
@@ -86,6 +89,9 @@ pub(crate) enum DataKey {
     /// `ActiveMember` (#353). Kept in sync by register / exit / default.
     ActiveContributions,
     Delegation(Address),
+    /// List of members delegating to this address. Maintained on delegate_vote
+    /// and join/exit/default changes to avoid O(n) scans in voting_weight (#460).
+    Delegators(Address),
     // ---- multi-token treasury (#236) ----
     /// Present (and `true`) while an extra asset is whitelisted. The base
     /// token is implicitly whitelisted and never stored here.
@@ -488,6 +494,19 @@ pub fn set_stake(env: &Env, addr: &Address, amount: i128) {
     extend_persistent(env, &key);
 }
 
+pub fn get_stake_time(env: &Env, addr: &Address) -> u64 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::StakeTime(addr.clone()))
+        .unwrap_or(0)
+}
+
+pub fn set_stake_time(env: &Env, addr: &Address, timestamp: u64) {
+    let key = DataKey::StakeTime(addr.clone());
+    env.storage().persistent().set(&key, &timestamp);
+    extend_persistent(env, &key);
+}
+
 // ---------- pull-based yield accrual ----------
 
 pub fn get_yield_accumulator(env: &Env, asset: &Address) -> i128 {
@@ -555,6 +574,27 @@ pub fn set_doc(env: &Env, kind: ProposalKind, id: u32, hash: &soroban_sdk::Bytes
     let key = DataKey::Doc(kind, id);
     env.storage().persistent().set(&key, hash);
     extend_persistent(env, &key);
+}
+
+pub fn get_migration_doc_ids(env: &Env, kind: ProposalKind) -> Vec<u32> {
+    let key = DataKey::MigrationDocIds(kind);
+    match env.storage().persistent().get(&key) {
+        Some(ids) => {
+            extend_persistent(env, &key);
+            ids
+        }
+        None => Vec::new(env),
+    }
+}
+
+pub fn record_migration_doc_id(env: &Env, kind: ProposalKind, id: u32) {
+    let mut ids = get_migration_doc_ids(env, kind);
+    if !ids.contains(id) {
+        ids.push_back(id);
+        let key = DataKey::MigrationDocIds(kind);
+        env.storage().persistent().set(&key, &ids);
+        extend_persistent(env, &key);
+    }
 }
 
 pub fn get_name_owner(env: &Env, name: &String) -> Option<Address> {
@@ -671,6 +711,36 @@ pub fn set_delegation(env: &Env, member: &Address, delegatee: &Address) {
     let key = DataKey::Delegation(member.clone());
     env.storage().persistent().set(&key, delegatee);
     extend_persistent(env, &key);
+}
+
+pub fn get_delegators(env: &Env, delegatee: &Address) -> Vec<Address> {
+    let key = DataKey::Delegators(delegatee.clone());
+    env.storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn set_delegators(env: &Env, delegatee: &Address, delegators: &Vec<Address>) {
+    let key = DataKey::Delegators(delegatee.clone());
+    env.storage().persistent().set(&key, delegators);
+    extend_persistent(env, &key);
+}
+
+pub fn add_delegator(env: &Env, delegatee: &Address, delegator: &Address) {
+    let mut delegators = get_delegators(env, delegatee);
+    if !delegators.contains(delegator) {
+        delegators.push_back(delegator.clone());
+        set_delegators(env, delegatee, &delegators);
+    }
+}
+
+pub fn remove_delegator(env: &Env, delegatee: &Address, delegator: &Address) {
+    let mut delegators = get_delegators(env, delegatee);
+    if let Some(pos) = delegators.first_index_of(delegator) {
+        delegators.remove(pos);
+        set_delegators(env, delegatee, &delegators);
+    }
 }
 
 // ---------- multi-token treasury (#236) ----------
@@ -969,5 +1039,8 @@ pub fn extend_stake_ttl(env: &Env, member: &Address) {
 /// Read-only view exposing `(MAX_OPEN_PROPOSALS_PER_MEMBER, TIMELOCK_DURATION)`
 /// so clients do not have to hardcode protocol governance limits (#749).
 pub fn governance_limits() -> (u32, u64) {
-    (MAX_OPEN_PROPOSALS_PER_MEMBER, crate::admin::TIMELOCK_DURATION)
+    (
+        MAX_OPEN_PROPOSALS_PER_MEMBER,
+        crate::admin::TIMELOCK_DURATION,
+    )
 }

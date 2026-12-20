@@ -77,7 +77,17 @@ script compares the SHA-256 hashes of the two resulting WASM files. It exits
 non-zero if the bytes differ. CI runs this verification on every pull request.
 
 The reproducible image is built from `Dockerfile.reproducible`, pinned to
-Rust 1.100.0 on Debian Trixie and the official Stellar CLI 28.0.0 binary. The
+Rust 1.100.0 on Debian Trixie and the official Stellar CLI 28.0.0 binary. Both
+base images are pinned by tag **and** by immutable multi-arch digest, so a
+re-pushed tag cannot silently change what a past release rebuilds from:
+
+| Image | Tag | Digest |
+| ----- | --- | ------ |
+| `rust` | `1.100.0-trixie` | `sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254` |
+| `stellar/stellar-cli` | `28.0.0` | `sha256:bc1073aecfc5dd0974b76331162c7fff09b7793cd8aaa79b3a1d918363937f05` |
+
+When bumping either version, update the tag and digest together (get the
+digest from `docker buildx imagetools inspect <image>:<tag>`). The
 local image tag defaults to
 `ourdao-reproducible:rust-1.100.0-stellar-28.0.0`; override only the tag with
 `REPRO_IMAGE` if required:

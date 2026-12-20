@@ -143,7 +143,10 @@ pub fn initialize(
 #[allow(deprecated)]
 pub fn add_admin(env: &Env, caller: Address, admin: Address) -> Result<(), Error> {
     util::auth_admin(env, &caller)?;
-    require_external_address(env, &admin)?;
+    // #788 — the contract cannot sign as an admin, so it can never act once added.
+    if admin == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     let mut admins = storage::get_admins(env)?;
     if admins.contains(&admin) {
         return Err(Error::AlreadyAdmin);
@@ -184,7 +187,10 @@ pub fn remove_admin(env: &Env, caller: Address, admin: Address) -> Result<(), Er
 #[allow(deprecated)]
 pub fn set_pauser(env: &Env, caller: Address, pauser: Address) -> Result<(), Error> {
     util::auth_admin(env, &caller)?;
-    require_external_address(env, &pauser)?;
+    // #788 — the contract cannot sign as the pauser, so the role would be unusable.
+    if pauser == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     if storage::get_pauser(env).as_ref() == Some(&pauser) {
         return Err(Error::AlreadyPauser);
     }
@@ -259,8 +265,14 @@ pub fn execute_policy_update(env: &Env, caller: Address) -> Result<(), Error> {
     storage::set_policy(env, &update.policy);
     storage::remove_pending_policy_update(env);
     extend_instance(env);
-    env.events()
-        .publish((crate::events::POLICY,), (old_policy, update.policy));
+    env.events().publish(
+        (crate::events::POLICY,),
+        (old_policy.clone(), update.policy.clone()),
+    );
+    env.events().publish(
+        (crate::events::POL_APPLY,),
+        (caller, old_policy, update.policy),
+    );
     Ok(())
 }
 
@@ -412,12 +424,17 @@ pub fn is_repayment_allowed_while_paused() -> bool {
 pub fn propose_admin_transfer(env: &Env, caller: Address, new_admin: Address) -> Result<(), Error> {
     util::require_initialized(env)?;
     util::auth_admin(env, &caller)?;
+    // #788 — the contract cannot accept the transfer, which would lock admin control.
+    if new_admin == env.current_contract_address() {
+        return Err(Error::InvalidRecipient);
+    }
     if util::is_admin(env, &new_admin) {
         return Err(Error::AlreadyAdmin);
     }
-    env.storage()
-        .instance()
-        .set(&soroban_sdk::symbol_short!("pend_adm"), &(caller, new_admin));
+    env.storage().instance().set(
+        &soroban_sdk::symbol_short!("pend_adm"),
+        &(caller, new_admin),
+    );
     extend_instance(env);
     Ok(())
 }

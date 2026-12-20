@@ -133,6 +133,10 @@ pub enum Error {
     ExtensionNotFound = 105,
     /// Repayment amount exceeds the loan's outstanding principal (#773).
     RepaymentExceedsPrincipal = 106,
+    /// Unstaking is blocked by a pending vote or proposal lock, not an active loan (#612).
+    StakeLockedByVote = 107,
+    /// A caller-supplied admin, pauser or admin-transfer target is the contract itself (#788).
+    InvalidRecipient = 108,
 }
 
 /// Validates that a loan repayment does not exceed `outstanding_principal`,
