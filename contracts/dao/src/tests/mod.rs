@@ -1,5 +1,6 @@
 mod admin;
 mod common;
+mod contract_address;
 mod costs;
 mod docs;
 mod error_coverage;
